@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bell, Check, Clock, Plus, Sparkles } from 'lucide-react';
+import { Bell, Check, Clock, Plus, RefreshCw } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 import type { Reminder } from '../types/assistant';
 
@@ -50,7 +50,7 @@ export const RemindersPanel: React.FC<RemindersPanelProps> = ({ reminders, onRef
           onClick={() => void handleScanBreakdowns()}
           className="flex items-center gap-1 rounded-xl border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 cursor-pointer"
         >
-          <Sparkles className="h-3 w-3" />
+          <RefreshCw className={`h-3 w-3 ${scanning ? 'animate-spin' : ''}`} />
           {scanning ? 'Scanning…' : 'Cek Breakdown'}
         </button>
       </div>
@@ -85,7 +85,7 @@ export const RemindersPanel: React.FC<RemindersPanelProps> = ({ reminders, onRef
           />
           <button
             type="submit"
-            className="flex items-center justify-center rounded-xl bg-violet-600 px-3 text-white hover:bg-violet-500 cursor-pointer"
+            className="flex items-center justify-center rounded-xl bg-white px-3 text-zinc-950 hover:bg-zinc-200 cursor-pointer"
           >
             <Plus className="h-4 w-4" />
           </button>
@@ -109,7 +109,7 @@ export const RemindersPanel: React.FC<RemindersPanelProps> = ({ reminders, onRef
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <Bell className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                  <Bell className="h-3.5 w-3.5 text-white/75 shrink-0" strokeWidth={1.7} />
                   <span>{r.title}</span>
                 </div>
                 <span className="rounded-md bg-white/8 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">

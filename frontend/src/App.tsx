@@ -31,7 +31,6 @@ import type {
   VoiceOption,
 } from './types/assistant';
 
-const CAMERA_CYCLE: CameraPreset[] = ['portrait', 'closeup', 'orbit'];
 const LIGHT_CYCLE: StudioLightMode[] = ['studio', 'daylight', 'sunset'];
 const EMOTION_CYCLE: AvatarEmotion[] = [
   'warm',
@@ -83,11 +82,12 @@ export const App: React.FC = () => {
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
-  const [drawerOpen, setDrawerOpen] = useState(() => urlParams.get('drawer') !== '0');
+  const [drawerOpen, setDrawerOpen] = useState(() => urlParams.get('drawer') === '1');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initialCam);
   const [activeStyleId, setActiveStyleId] = useState<HaerinStyleId>(initialStyle);
   const [lightMode, setLightMode] = useState<StudioLightMode>(initialLight);
+  const [zenMode, setZenMode] = useState(() => urlParams.get('zen') === '1');
 
   const [emotion, setEmotion] = useState<AvatarEmotion>('warm');
   const [animationSignal, setAnimationSignal] = useState<{
@@ -129,11 +129,22 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const unlockOnce = () => audioEngine.unlock();
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'h' || e.key === 'H') {
+        setZenMode((v) => !v);
+      } else if (e.key === 'Escape') {
+        setZenMode(false);
+      }
+    };
     window.addEventListener('pointerdown', unlockOnce, { passive: true });
     window.addEventListener('keydown', unlockOnce, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('pointerdown', unlockOnce);
       window.removeEventListener('keydown', unlockOnce);
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [audioEngine]);
 
@@ -166,9 +177,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const tg = (
-      window as unknown as { Telegram?: { WebApp?: { ready: () => void; expand: () => void } } }
+      window as unknown as {
+        Telegram?: { WebApp?: { initData?: string; ready: () => void; expand: () => void } };
+      }
     ).Telegram?.WebApp;
-    if (tg) {
+    if (tg && tg.initData) {
       tg.ready();
       tg.expand();
       setDrawerOpen(false);
@@ -257,7 +270,7 @@ export const App: React.FC = () => {
       if (ev.type === 'proactive_notification') {
         setEmotion(ev.emotion || 'concerned');
         setAnimationSignal((s) => ({ anim: 'lean_in', seq: s.seq + 1 }));
-        setSubtitle(`🔔 ${ev.title}: ${ev.message}`);
+        setSubtitle(`${ev.title}: ${ev.message}`);
         if (voiceEnabled) {
           void audioEngine.speakTextViaApi(ev.message, ev.emotion || 'warm', selectedVoice);
         }
@@ -279,7 +292,7 @@ export const App: React.FC = () => {
           {
             id: alertId,
             role: 'proactive',
-            content: `🔔 ${ev.title}\n${ev.message}`,
+            content: `${ev.title}\n${ev.message}`,
             emotion: ev.emotion,
             created_at: new Date().toISOString(),
           },
@@ -452,11 +465,6 @@ export const App: React.FC = () => {
     void sceneRef.current?.loadCustomGlbFile(file);
   }, []);
 
-  const handleCycleCamera = () => {
-    const idx = CAMERA_CYCLE.indexOf(cameraPreset);
-    setCameraPreset(CAMERA_CYCLE[(idx + 1) % CAMERA_CYCLE.length]);
-  };
-
   const handleCycleEmotion = () => {
     const idx = EMOTION_CYCLE.indexOf(emotion);
     setEmotion(EMOTION_CYCLE[(idx + 1) % EMOTION_CYCLE.length]);
@@ -481,6 +489,7 @@ export const App: React.FC = () => {
           cameraPreset={cameraPreset}
           activeStyleId={activeStyleId}
           lightMode={lightMode}
+          zenMode={zenMode}
           subtitle={subtitle}
           interimSpeech={interimSpeech}
           sampleLipSync={sampleLipSync}
@@ -489,6 +498,7 @@ export const App: React.FC = () => {
           onSelectStyle={handleSelectStyle}
           onSelectCameraPreset={setCameraPreset}
           onCycleLightMode={handleCycleLightMode}
+          onToggleZenMode={() => setZenMode((v) => !v)}
           onPlayPose={handlePlayPose}
           onUploadGlb={handleUploadGlb}
           onUnlockAudio={() => audioEngine.unlock()}
@@ -501,8 +511,8 @@ export const App: React.FC = () => {
           isSpeaking={isSpeaking}
           isThinking={isThinking}
           voiceEnabled={voiceEnabled}
-          cameraPreset={cameraPreset}
           drawerOpen={drawerOpen}
+          zenMode={zenMode}
           onToggleMic={handleToggleMic}
           onInterrupt={handleInterrupt}
           onToggleVoice={() => {
@@ -510,7 +520,6 @@ export const App: React.FC = () => {
             if (voiceEnabled) audioEngine.stop();
             setVoiceEnabled((v) => !v);
           }}
-          onCycleCamera={handleCycleCamera}
           onToggleDrawer={() => setDrawerOpen((v) => !v)}
           onOpenSettings={() => setSettingsOpen(true)}
           onSendText={sendText}
@@ -519,7 +528,7 @@ export const App: React.FC = () => {
 
       {/* Collapsible Agentic Workspace Drawer */}
       <CockpitDrawer
-        open={drawerOpen}
+        open={drawerOpen && !zenMode}
         onClose={() => setDrawerOpen(false)}
         messages={messages}
         tickets={tickets}
@@ -538,6 +547,7 @@ export const App: React.FC = () => {
       {/* Live Proactive Notifications Stack */}
       <ProactiveToastStack
         alerts={alerts}
+        zenMode={zenMode}
         onDismiss={(id) => setAlerts((prev) => prev.filter((a) => a.id !== id))}
         onBreakdownTicket={async (ticketId, alertId) => {
           setAlerts((prev) => prev.filter((a) => a.id !== alertId));

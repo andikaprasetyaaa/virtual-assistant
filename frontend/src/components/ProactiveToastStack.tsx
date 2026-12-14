@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, BellRing, ChevronUp, Clock, Sparkles, X } from 'lucide-react';
+import { Bell, BellRing, ChevronUp, Clock, ListChecks, X } from 'lucide-react';
 import type { ProactiveAlert } from '../types/assistant';
 
 interface ProactiveToastStackProps {
   alerts: ProactiveAlert[];
+  zenMode?: boolean;
   onDismiss: (id: string) => void;
   onBreakdownTicket: (ticketId: string, alertId: string) => void;
   onSnoozeReminder: (reminderId: string, alertId: string) => void;
@@ -14,6 +15,7 @@ const EXIT_ANIM_MS = 260;
 
 export const ProactiveToastStack: React.FC<ProactiveToastStackProps> = ({
   alerts,
+  zenMode = false,
   onDismiss,
   onBreakdownTicket,
   onSnoozeReminder,
@@ -81,7 +83,7 @@ export const ProactiveToastStack: React.FC<ProactiveToastStackProps> = ({
     };
   }, [alerts.length, expanded, panelClosing, isHovered, countdownKey, smoothHidePanel]);
 
-  if (alerts.length === 0) return null;
+  if (alerts.length === 0 || zenMode) return null;
 
   return (
     <div className="pointer-events-none fixed top-16 left-4 z-40 flex flex-col items-start gap-2">
@@ -95,13 +97,10 @@ export const ProactiveToastStack: React.FC<ProactiveToastStackProps> = ({
             setCountdownKey((k) => k + 1);
           }}
           title="Tampilkan notifikasi pengingat"
-          className="rin-anim-pill-pop pointer-events-auto group flex items-center gap-2 rounded-full border border-violet-300/35 bg-slate-950/75 px-3 py-1.5 text-xs font-medium text-violet-100 shadow-xl backdrop-blur-xl transition hover:scale-105 hover:border-violet-300/60 hover:bg-slate-900/85 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70"
+          className="rin-anim-pill-pop pointer-events-auto group flex items-center gap-2 rounded-full border border-white/15 bg-black/58 px-3 py-1.5 text-[11px] font-medium text-white/85 shadow-xl backdrop-blur-2xl transition hover:bg-black/78 hover:text-white cursor-pointer focus:outline-none"
         >
-          <span className="relative flex h-2 w-2">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-400" />
-          </span>
-          <Bell className="h-3.5 w-3.5 text-amber-300 transition-transform group-hover:rotate-12" />
+          <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+          <Bell className="h-3.5 w-3.5 text-white/75" strokeWidth={1.7} />
           <span>{alerts.length} Notifikasi</span>
         </button>
       )}
@@ -135,26 +134,26 @@ export const ProactiveToastStack: React.FC<ProactiveToastStackProps> = ({
             return (
               <div
                 key={alert.id}
-                className={`group pointer-events-auto relative overflow-hidden rounded-2xl border border-violet-300/30 bg-slate-950/82 p-3.5 shadow-2xl shadow-violet-950/40 backdrop-blur-2xl transition hover:border-violet-300/50 ${
+                className={`group pointer-events-auto relative overflow-hidden rounded-2xl border border-white/12 bg-black/72 p-3.5 shadow-2xl backdrop-blur-2xl transition hover:border-white/25 ${
                   isClosing ? 'rin-anim-toast-out' : 'rin-anim-toast-in'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-violet-100">
-                    <BellRing className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                  <div className="flex items-center gap-2 text-xs font-medium text-white">
+                    <BellRing className="h-3.5 w-3.5 text-white/70 shrink-0" strokeWidth={1.7} />
                     <span>{alert.title}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => smoothDismissItem(alert.id)}
                     title="Tutup notifikasi"
-                    className="rounded-lg p-1 text-slate-400 transition hover:bg-white/10 hover:text-white cursor-pointer focus:outline-none"
+                    className="rounded-full p-1 text-white/45 transition hover:bg-white/10 hover:text-white cursor-pointer focus:outline-none"
                   >
-                    <X className="h-3.5 w-3.5" />
+                    <X className="h-3.5 w-3.5" strokeWidth={1.7} />
                   </button>
                 </div>
 
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-300">{alert.message}</p>
+                <p className="mt-1.5 text-xs leading-relaxed text-white/70">{alert.message}</p>
 
                 {(alert.ticket_id || alert.reminder_id) && (
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -166,10 +165,10 @@ export const ProactiveToastStack: React.FC<ProactiveToastStackProps> = ({
                             onBreakdownTicket(alert.ticket_id!, alert.id),
                           )
                         }
-                        className="flex items-center gap-1 rounded-xl bg-violet-600/90 px-2.5 py-1 text-[11px] font-medium text-white shadow transition hover:bg-violet-500 cursor-pointer focus:outline-none"
+                        className="flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-[11px] font-medium text-zinc-950 transition hover:bg-zinc-200 cursor-pointer focus:outline-none"
                       >
-                        <Sparkles className="h-3 w-3" />
-                        Breakdown Sekarang
+                        <ListChecks className="h-3 w-3" strokeWidth={1.8} />
+                        Breakdown
                       </button>
                     )}
                     {alert.reminder_id && (
@@ -180,20 +179,20 @@ export const ProactiveToastStack: React.FC<ProactiveToastStackProps> = ({
                             onSnoozeReminder(alert.reminder_id!, alert.id),
                           )
                         }
-                        className="flex items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] text-slate-200 transition hover:bg-white/12 cursor-pointer focus:outline-none"
+                        className="flex items-center gap-1.5 rounded-full border border-white/15 bg-white/8 px-3 py-1 text-[11px] text-white/85 transition hover:bg-white/15 cursor-pointer focus:outline-none"
                       >
-                        <Clock className="h-3 w-3" />
+                        <Clock className="h-3 w-3" strokeWidth={1.7} />
                         Snooze 30m
                       </button>
                     )}
                   </div>
                 )}
 
-                {/* Subtle auto-hide progress bar (pauses while hovering!) */}
-                <div className="absolute inset-x-0 bottom-0 h-[2px] bg-white/5">
+                {/* Subtle monochrome auto-hide progress bar (pauses while hovering!) */}
+                <div className="absolute inset-x-0 bottom-0 h-[1.5px] bg-white/8">
                   <div
                     key={`${alert.id}-${countdownKey}`}
-                    className="rin-countdown-bar h-full w-full bg-gradient-to-r from-violet-400/80 via-fuchsia-400/80 to-amber-300/80"
+                    className="rin-countdown-bar h-full w-full bg-white/60"
                     style={{ animationPlayState: isHovered ? 'paused' : 'running' }}
                   />
                 </div>

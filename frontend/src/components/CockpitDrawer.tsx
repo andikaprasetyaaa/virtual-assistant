@@ -4,9 +4,9 @@ import {
   Brain,
   CheckSquare,
   Cpu,
+  Layers,
   MessageSquare,
   ShieldAlert,
-  Sparkles,
   Volume2,
   X,
 } from 'lucide-react';
@@ -101,14 +101,14 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
   ];
 
   return (
-    <aside className="fixed inset-y-3 right-3 z-30 flex w-[min(94vw,430px)] flex-col rounded-3xl border border-white/12 bg-slate-950/88 shadow-2xl backdrop-blur-2xl lg:static lg:inset-auto lg:m-3 lg:ml-0 lg:w-[430px] lg:shrink-0">
+    <aside className="fixed inset-y-3 right-3 z-30 flex w-[min(94vw,430px)] flex-col rounded-3xl border border-white/12 bg-zinc-950/90 shadow-2xl backdrop-blur-2xl lg:static lg:inset-auto lg:m-3 lg:ml-0 lg:w-[410px] lg:shrink-0">
       {/* Header + Navigation Tabs */}
       <div className="border-b border-white/10 p-3">
         <div className="flex items-center justify-between mb-2.5">
           <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-violet-400" />
+            <Layers className="h-4 w-4 text-white/75" strokeWidth={1.7} />
             <span className="text-xs font-semibold tracking-wide uppercase text-slate-200">
-              Agentic Cockpit
+              Workspace
             </span>
           </div>
           <button
@@ -128,8 +128,8 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
               onClick={() => setTab(t.id)}
               className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition cursor-pointer ${
                 tab === t.id
-                  ? 'bg-violet-600 text-white shadow'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-white text-zinc-950 shadow-xs'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
               {t.icon}
@@ -151,8 +151,8 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
             <div className="flex-1 space-y-3 overflow-y-auto pr-1">
               {messages.length === 0 ? (
                 <div className="space-y-3 pt-2">
-                  <div className="rounded-2xl border border-violet-400/25 bg-violet-950/20 p-3.5 text-xs leading-relaxed text-slate-200">
-                    ✨ Halo! Aku siap jadi partner berpikir kritis, mengatur ticket &amp; deadline,
+                  <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5 text-xs leading-relaxed text-slate-200">
+                    Halo! Aku siap jadi partner berpikir kritis, mengatur ticket &amp; deadline,
                     dan mengingatkan langkah breakdown kamu. Coba salah satu prompt di bawah atau
                     langsung klik tombol <b>Mic</b>!
                   </div>
@@ -162,7 +162,7 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
                         key={p}
                         type="button"
                         onClick={() => onQuickPrompt(p)}
-                        className="w-full rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-left text-xs text-slate-300 hover:border-violet-400/40 hover:bg-violet-500/15 hover:text-white transition cursor-pointer"
+                        className="w-full rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-left text-xs text-zinc-300 hover:border-white/25 hover:bg-white/10 hover:text-white transition cursor-pointer"
                       >
                         “{p}”
                       </button>
@@ -178,10 +178,10 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
                     <div
                       className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
                         m.role === 'user'
-                          ? 'bg-violet-600 text-white'
+                          ? 'bg-white text-zinc-950'
                           : m.role === 'proactive'
                             ? 'border border-amber-400/40 bg-amber-950/35 text-amber-100'
-                            : 'border border-white/10 bg-white/[0.05] text-slate-100'
+                            : 'border border-white/10 bg-white/[0.05] text-zinc-100'
                       }`}
                     >
                       {m.content}
@@ -208,7 +208,7 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
                           {m.tool_trace.map((tr, i) => (
                             <span
                               key={i}
-                              className="rounded-md bg-black/30 px-1.5 py-0.5 font-mono text-[9px] text-violet-300"
+                              className="rounded-md bg-black/35 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300"
                             >
                               {tr}
                             </span>
@@ -221,7 +221,7 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
                           <button
                             type="button"
                             onClick={() => onReplayMessage(m.content, m.emotion)}
-                            className="flex items-center gap-1 rounded-lg bg-white/8 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-violet-500/30 hover:text-white transition cursor-pointer"
+                            className="flex items-center gap-1 rounded-lg bg-white/8 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-white/18 hover:text-white transition cursor-pointer"
                             title="Putar suara jawaban ini"
                           >
                             <Volume2 className="h-3 w-3" />

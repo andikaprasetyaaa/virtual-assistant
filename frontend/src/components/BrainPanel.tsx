@@ -60,7 +60,7 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
           type="button"
           onClick={() => setSubTab('memory')}
           className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-medium transition cursor-pointer ${
-            subTab === 'memory' ? 'bg-violet-600 text-white' : 'text-slate-300 hover:text-white'
+            subTab === 'memory' ? 'bg-white text-zinc-950' : 'text-zinc-300 hover:text-white'
           }`}
         >
           <Brain className="h-3.5 w-3.5" />
@@ -70,7 +70,7 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
           type="button"
           onClick={() => setSubTab('knowledge')}
           className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-medium transition cursor-pointer ${
-            subTab === 'knowledge' ? 'bg-violet-600 text-white' : 'text-slate-300 hover:text-white'
+            subTab === 'knowledge' ? 'bg-white text-zinc-950' : 'text-zinc-300 hover:text-white'
           }`}
         >
           <BookOpen className="h-3.5 w-3.5" />
@@ -104,7 +104,7 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
               </select>
               <button
                 type="submit"
-                className="flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-500 cursor-pointer"
+                className="flex items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-zinc-200 cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Simpan
@@ -119,7 +119,7 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
                 className="flex items-start justify-between gap-2 rounded-2xl border border-white/10 bg-white/[0.03] p-3"
               >
                 <div>
-                  <span className="rounded-md bg-violet-500/20 px-1.5 py-0.5 text-[10px] uppercase text-violet-200">
+                  <span className="rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] uppercase text-zinc-200">
                     {m.category}
                   </span>
                   <p className="mt-1 text-xs text-slate-200">{m.content}</p>
@@ -150,7 +150,7 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
             />
             <button
               type="submit"
-              className="rounded-xl bg-white/10 px-3 text-slate-200 hover:bg-violet-600 cursor-pointer"
+              className="rounded-xl bg-white/10 px-3 text-zinc-200 hover:bg-white hover:text-zinc-950 cursor-pointer"
             >
               <Search className="h-3.5 w-3.5" />
             </button>
@@ -187,7 +187,7 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
             />
             <button
               type="submit"
-              className="w-full rounded-xl bg-violet-600 py-1.5 text-xs font-medium text-white hover:bg-violet-500 cursor-pointer"
+              className="w-full rounded-xl bg-white py-1.5 text-xs font-medium text-zinc-950 hover:bg-zinc-200 cursor-pointer"
             >
               Index ke Knowledge Base
             </button>

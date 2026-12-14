@@ -74,16 +74,15 @@ export const HAERIN_STYLES: HaerinStyleMeta[] = [
 
 export const INTERACTIVE_POSES: Array<{
   id: InteractivePoseId;
-  emoji: string;
   label: string;
 }> = [
-  { id: 'greeting', emoji: '👋', label: 'Greet' },
-  { id: 'peace', emoji: '✌️', label: 'Happy' },
-  { id: 'headpat', emoji: '🫶', label: 'Headpat' },
-  { id: 'model', emoji: '✨', label: 'Idol Charm' },
-  { id: 'shoot', emoji: '💘', label: 'Wink' },
-  { id: 'spin', emoji: '🌀', label: '2.5D Sway' },
-  { id: 'dance', emoji: '💃', label: 'Dance' },
+  { id: 'greeting', label: 'Greet' },
+  { id: 'peace', label: 'Happy' },
+  { id: 'headpat', label: 'Headpat' },
+  { id: 'model', label: 'Charm' },
+  { id: 'shoot', label: 'Wink' },
+  { id: 'spin', label: '2.5D Sway' },
+  { id: 'dance', label: 'Dance' },
 ];
 
 interface EyeLandmark {
@@ -1161,7 +1160,7 @@ export class HaerinCustom3DEngine {
   async loadCustomGlbFile(file: File): Promise<void> {
     // Supports dropping any custom portrait image (.png/.jpg/.webp) to animate live!
     if (!/\.(png|jpe?g|webp)$/i.test(file.name)) {
-      this.callbacks.onInteractionToast?.('✨ Unggah gambar portrait (.png / .jpg / .webp) untuk Live2D!');
+      this.callbacks.onInteractionToast?.('Unggah gambar portrait (.png / .jpg / .webp) untuk Live2D');
       return;
     }
     const url = URL.createObjectURL(file);
@@ -1199,7 +1198,7 @@ export class HaerinCustom3DEngine {
         lipRGB: [0.88, 0.5, 0.52],
       };
       this.mountLive2DMesh(cTex, dTex, rig);
-      this.callbacks.onInteractionToast?.(`✨ Portrait custom "${file.name}" siap dianimasikan!`);
+      this.callbacks.onInteractionToast?.(`Portrait "${file.name}" siap dianimasikan`);
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -1285,7 +1284,7 @@ export class HaerinCustom3DEngine {
       this.hairBounceVel += 0.55;
       this.spawnReactionBurst('heart', 8);
       if (showToast) {
-        this.callbacks.onInteractionToast?.('🫶 *headpat* "Ehehe~ makasih ya!"');
+        this.callbacks.onInteractionToast?.('"Ehehe~ makasih ya!"');
       }
       return;
     }
@@ -1302,12 +1301,12 @@ export class HaerinCustom3DEngine {
 
     if (showToast) {
       const labels: Record<Exclude<InteractivePoseId, 'headpat'>, string> = {
-        greeting: '👋 "Hai! Aku Rin, siap bantu atur fokus kamu hari ini~"',
-        peace: '✌️ "Yeay! Satu langkah kecil dulu ya biar kelar!"',
-        model: '✨ *Idol Charm*',
-        spin: '🌀 *2.5D Live2D Parallax Showcase!*',
-        dance: '💃 *Mini Rhythm Groove!*',
-        shoot: '💘 *Wink! Semangat kerjain targetnya!*',
+        greeting: '"Hai! Aku Rin, siap bantu atur fokus kamu hari ini~"',
+        peace: '"Satu langkah kecil dulu ya biar kelar!"',
+        model: 'Idol Charm',
+        spin: '2.5D Parallax Showcase',
+        dance: 'Rhythm Groove',
+        shoot: '"Semangat kerjain targetnya!"',
       };
       this.callbacks.onInteractionToast?.(labels[pose]);
     }

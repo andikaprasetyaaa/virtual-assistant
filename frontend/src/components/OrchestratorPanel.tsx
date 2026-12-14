@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bot, Cpu, Plug, Send, ShieldCheck } from 'lucide-react';
+import { Cpu, Plug, Send, ShieldCheck, Terminal } from 'lucide-react';
 import type { ConnectorInfo, HealthStatus, SkillInfo } from '../types/assistant';
 
 interface OrchestratorPanelProps {
@@ -16,9 +16,9 @@ export const OrchestratorPanel: React.FC<OrchestratorPanelProps> = ({
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto pr-1">
       {/* Google ADK + LangGraph Status */}
-      <div className="rounded-2xl border border-violet-400/30 bg-violet-950/20 p-3.5">
-        <div className="flex items-center gap-2 text-xs font-semibold text-violet-200">
-          <Cpu className="h-4 w-4 text-violet-400" />
+      <div className="rounded-2xl border border-white/12 bg-white/[0.04] p-3.5">
+        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+          <Cpu className="h-4 w-4 text-white/75" strokeWidth={1.7} />
           <span>Google ADK + LangGraph Orchestrator</span>
         </div>
         {health ? (
@@ -37,7 +37,7 @@ export const OrchestratorPanel: React.FC<OrchestratorPanelProps> = ({
               {health.agents.sub_agents.map((sa) => (
                 <span
                   key={sa}
-                  className="rounded-lg border border-violet-400/25 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] text-violet-200"
+                  className="rounded-lg border border-white/12 bg-white/8 px-2 py-0.5 font-mono text-[10px] text-zinc-200"
                 >
                   {sa}
                 </span>
@@ -75,8 +75,8 @@ export const OrchestratorPanel: React.FC<OrchestratorPanelProps> = ({
 
       {/* Modular Skills */}
       <div className="space-y-1.5">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-          <Bot className="h-3.5 w-3.5 text-violet-400" />
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
+          <Terminal className="h-3.5 w-3.5 text-white/70" strokeWidth={1.7} />
           <span>Registered Skills ({skills.length})</span>
         </div>
         {skills.map((s) => (

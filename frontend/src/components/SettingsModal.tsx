@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Orbit, Sparkles, Upload, Volume2, X } from 'lucide-react';
+import { Activity, Layers, SlidersHorizontal, Upload, Volume2, X } from 'lucide-react';
 import {
   HAERIN_STYLES,
   INTERACTIVE_POSES,
@@ -27,14 +27,14 @@ const TEST_EXPRESSIONS: Array<{
   emotion: AvatarEmotion;
   animation: AvatarAnimation;
 }> = [
-  { label: '✨ Warm Smile', emotion: 'warm', animation: 'tilt' },
-  { label: '🤨 Critical Pushback', emotion: 'skeptical', animation: 'shake_head' },
-  { label: '🧠 Thinking Gaze', emotion: 'thinking', animation: 'tilt' },
-  { label: '😊 Happy Smile', emotion: 'happy', animation: 'nod' },
-  { label: '😮 Surprised', emotion: 'surprised', animation: 'lean_in' },
-  { label: '⚠️ Concerned', emotion: 'concerned', animation: 'lean_in' },
-  { label: '🏆 Proud', emotion: 'proud', animation: 'clap' },
-  { label: '🌿 Calm Neutral', emotion: 'neutral', animation: 'idle' },
+  { label: 'Warm Smile', emotion: 'warm', animation: 'tilt' },
+  { label: 'Critical Pushback', emotion: 'skeptical', animation: 'shake_head' },
+  { label: 'Thinking Gaze', emotion: 'thinking', animation: 'tilt' },
+  { label: 'Happy Smile', emotion: 'happy', animation: 'nod' },
+  { label: 'Surprised', emotion: 'surprised', animation: 'lean_in' },
+  { label: 'Concerned', emotion: 'concerned', animation: 'lean_in' },
+  { label: 'Proud', emotion: 'proud', animation: 'clap' },
+  { label: 'Calm Neutral', emotion: 'neutral', animation: 'idle' },
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -56,7 +56,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-xl rounded-3xl border border-white/12 bg-slate-950/95 p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+      <div className="w-full max-w-xl rounded-3xl border border-white/12 bg-zinc-950/95 p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-white">
             Genshin Live2D Haerin &amp; VoxCPM2 48kHz Indo Voice
@@ -74,8 +74,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="mt-5 space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              <Orbit className="h-3.5 w-3.5 text-violet-400" />
-              <span>Pilih Karakter Genshin Live2D Haerin (2.5D Interactive)</span>
+              <Layers className="h-3.5 w-3.5 text-white/70" strokeWidth={1.7} />
+              <span>Pilih Karakter Live2D Haerin</span>
             </div>
             <button
               type="button"
@@ -105,7 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onClick={() => onSelectStyle(style.id)}
                 className={`group overflow-hidden rounded-2xl border text-left transition cursor-pointer ${
                   activeStyleId === style.id
-                    ? 'border-violet-400 ring-2 ring-violet-500/40 bg-violet-500/15'
+                    ? 'border-white ring-1 ring-white/50 bg-white/10'
                     : 'border-white/10 bg-white/[0.03] hover:border-white/25'
                 }`}
               >
@@ -131,13 +131,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="mt-5 space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              <Volume2 className="h-3.5 w-3.5 text-violet-400" />
+              <Volume2 className="h-3.5 w-3.5 text-white/70" strokeWidth={1.7} />
               <span>VoxCPM2 48kHz (Lokal · Fasih Bahasa Indonesia Natural)</span>
             </div>
             <button
               type="button"
               onClick={onTestVoice}
-              className="flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 cursor-pointer"
+              className="flex items-center gap-1 rounded-full bg-white px-3.5 py-1 text-xs font-medium text-zinc-950 hover:bg-zinc-200 cursor-pointer"
             >
               <Volume2 className="h-3.5 w-3.5" />
               Test Suara
@@ -164,7 +164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Interactive 3D Skeletal Motion Triggers */}
         <div className="mt-5 space-y-2.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            <Sparkles className="h-3.5 w-3.5 text-pink-400" />
+            <SlidersHorizontal className="h-3.5 w-3.5 text-white/70" strokeWidth={1.7} />
             <span>Reaksi &amp; Pose Interaktif Live2D</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -173,9 +173,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 key={pose.id}
                 type="button"
                 onClick={() => onPlayPose(pose.id)}
-                className="rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:border-pink-400/50 hover:bg-pink-500/15 transition cursor-pointer"
+                className="rounded-full border border-white/12 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:border-white/30 hover:bg-white/12 transition cursor-pointer"
               >
-                {pose.emoji} {pose.label}
+                {pose.label}
               </button>
             ))}
           </div>
@@ -184,8 +184,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Live Anime Expression Tester */}
         <div className="mt-5 space-y-2.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-            <span>Test Ekspresi Wajah Anime Real-Time</span>
+            <Activity className="h-3.5 w-3.5 text-white/70" strokeWidth={1.7} />
+            <span>Test Ekspresi Wajah Real-Time</span>
           </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {TEST_EXPRESSIONS.map((item) => (
@@ -193,7 +193,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 key={item.label}
                 type="button"
                 onClick={() => onTestExpression(item.emotion, item.animation)}
-                className="rounded-xl border border-white/10 bg-white/5 px-2.5 py-2 text-xs text-slate-200 hover:border-violet-400/50 hover:bg-violet-500/15 transition cursor-pointer"
+                className="rounded-xl border border-white/10 bg-white/5 px-2.5 py-2 text-xs text-zinc-200 hover:border-white/30 hover:bg-white/12 transition cursor-pointer"
               >
                 {item.label}
               </button>
