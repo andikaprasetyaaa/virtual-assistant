@@ -1,11 +1,6 @@
 import React, { useRef } from 'react';
-import { Activity, Layers, SlidersHorizontal, Upload, Volume2, X } from 'lucide-react';
-import {
-  HAERIN_STYLES,
-  INTERACTIVE_POSES,
-  type HaerinStyleId,
-  type InteractivePoseId,
-} from '../avatar/HaerinCustom3DEngine';
+import { Activity, Layers, Upload, Volume2, X } from 'lucide-react';
+import { HAERIN_STYLES, type HaerinStyleId } from '../avatar/HaerinCustom3DEngine';
 import type { AvatarAnimation, AvatarEmotion, VoiceOption } from '../types/assistant';
 
 interface SettingsModalProps {
@@ -17,7 +12,6 @@ interface SettingsModalProps {
   onSelectVoice: (voiceId: string) => void;
   onTestVoice: () => void;
   onSelectStyle: (id: HaerinStyleId) => void;
-  onPlayPose: (pose: InteractivePoseId) => void;
   onUploadGlb: (file: File) => void;
   onTestExpression: (emotion: AvatarEmotion, animation: AvatarAnimation) => void;
 }
@@ -46,7 +40,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectVoice,
   onTestVoice,
   onSelectStyle,
-  onPlayPose,
   onUploadGlb,
   onTestExpression,
 }) => {
@@ -55,11 +48,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-xl rounded-3xl border border-white/12 bg-zinc-950/95 p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 p-2.5 sm:p-4 backdrop-blur-sm">
+      <div className="w-full max-w-xl rounded-3xl border border-white/12 bg-zinc-950/95 p-4 sm:p-6 shadow-2xl max-h-[88dvh] overflow-y-auto">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">
-            Genshin Live2D Haerin &amp; VoxCPM2 48kHz Indo Voice
+          <h2 className="text-sm sm:text-base font-semibold text-white">
+            Pengaturan Karakter &amp; Suara Haerin
           </h2>
           <button
             type="button"
@@ -132,7 +125,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
               <Volume2 className="h-3.5 w-3.5 text-white/70" strokeWidth={1.7} />
-              <span>VoxCPM2 48kHz (Lokal · Fasih Bahasa Indonesia Natural)</span>
+              <span>Suara Natural Bahasa Indonesia (Nada Haerin)</span>
             </div>
             <button
               type="button"
@@ -146,7 +139,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <select
             value={selectedVoice}
             onChange={(e) => onSelectVoice(e.target.value)}
-            className="w-full rounded-2xl border border-white/12 bg-slate-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-violet-400"
+            className="w-full rounded-2xl border border-white/12 bg-zinc-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-white/40"
           >
             {voices.map((v) => (
               <option key={v.id} value={v.id}>
@@ -154,38 +147,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </option>
             ))}
           </select>
-          <p className="text-[11px] text-slate-400">
-            100% lokal di Apple Silicon MLX (48 kHz studio quality) oleh{' '}
-            <code>mlx-community/VoxCPM2-8bit</code> — dilatih native untuk Bahasa Indonesia dengan
-            suara cewek Asian muda yang lembut, manis, &amp; sangat natural.
+          <p className="text-[11px] text-zinc-400">
+            Suara neural lembut Bahasa Indonesia yang disesuaikan dengan intonasi, jeda tenang,
+            dan warna vokal ala Haerin — aktif otomatis di web hosting Cloudflare maupun lokal.
           </p>
-        </div>
-
-        {/* Interactive 3D Skeletal Motion Triggers */}
-        <div className="mt-5 space-y-2.5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            <SlidersHorizontal className="h-3.5 w-3.5 text-white/70" strokeWidth={1.7} />
-            <span>Reaksi &amp; Pose Interaktif Live2D</span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {INTERACTIVE_POSES.map((pose) => (
-              <button
-                key={pose.id}
-                type="button"
-                onClick={() => onPlayPose(pose.id)}
-                className="rounded-full border border-white/12 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:border-white/30 hover:bg-white/12 transition cursor-pointer"
-              >
-                {pose.label}
-              </button>
-            ))}
-          </div>
         </div>
 
         {/* Live Anime Expression Tester */}
         <div className="mt-5 space-y-2.5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+          <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
             <Activity className="h-3.5 w-3.5 text-white/70" strokeWidth={1.7} />
-            <span>Test Ekspresi Wajah Real-Time</span>
+            <span>Preview Ekspresi (Gerakan Tubuh &amp; Tangan Berjalan Otomatis)</span>
           </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {TEST_EXPRESSIONS.map((item) => (

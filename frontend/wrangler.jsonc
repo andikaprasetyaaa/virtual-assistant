@@ -1,14 +1,44 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "rin-virtual-assistant",
+  "main": "./worker/index.ts",
   "compatibility_date": "2026-12-14",
+  "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "preview_urls": true,
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // API + WebSocket routes run on the Worker; everything else is served as static SPA assets.
+    "run_worker_first": ["/api/*", "/ws/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rin-db",
+      "database_id": "0688de12-cc84-48dd-b24e-97a4c107f9f0",
+      "migrations_dir": "./worker/migrations"
+    }
+  ],
+  "vars": {
+    "ASSISTANT_NAME": "Rin",
+    "ASSISTANT_TIMEZONE": "Asia/Jakarta",
+    "CHAT_MODEL": "gemini-3.5-flash-lite",
+    "TTS_MODEL": "gemini-3.8-flash-lite-tts",
+    "TTS_DEFAULT_VOICE": "Leda"
+  },
+  // Secret values never live in this file — set them via `wrangler secret put <NAME>`.
+  "secrets": {
+    "required": ["GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS"]
+  },
+  "triggers": {
+    // Proactive reminder sweep (Telegram delivery when TELEGRAM_BOT_TOKEN is set).
+    "crons": ["*/5 * * * *"]
   },
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
   }
 }

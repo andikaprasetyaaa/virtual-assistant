@@ -3,7 +3,6 @@ import type {
   HaerinCustom3DEngine,
   HaerinStyleId,
   HaerinStyleMeta,
-  InteractivePoseId,
   StudioLightMode,
 } from './avatar/HaerinCustom3DEngine';
 import { AvatarStage } from './components/AvatarStage';
@@ -99,7 +98,7 @@ export const App: React.FC = () => {
 
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [voices, setVoices] = useState<VoiceOption[]>([]);
-  const [selectedVoice, setSelectedVoice] = useState('haerin_soft');
+  const [selectedVoice, setSelectedVoice] = useState('Leda');
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
@@ -345,15 +344,52 @@ export const App: React.FC = () => {
           created_at: new Date().toISOString(),
         },
       ]);
-      socketRef.current?.sendText(text, voiceEnabled, selectedVoice);
+      if (socketRef.current?.isOpen) {
+        socketRef.current.sendText(text, voiceEnabled, selectedVoice);
+        return;
+      }
+      // Graceful REST fallback if WebSocket is reconnecting (e.g., mobile wake from sleep)
+      setIsThinking(true);
+      setEmotion('thinking');
+      setAnimationSignal((s) => ({ anim: 'tilt', seq: s.seq + 1 }));
+      void apiClient
+        .chat({
+          session_id: sessionId,
+          message: text,
+          voice_enabled: voiceEnabled,
+          voice_override: selectedVoice,
+        })
+        .then((res) => {
+          handleServerEventRef.current({
+            type: 'assistant_reply',
+            session_id: res.session_id,
+            display_text: res.display_text,
+            spoken_text: res.spoken_text,
+            emotion: (res.emotion || 'warm') as AvatarEmotion,
+            animation: (res.animation || 'nod') as AvatarAnimation,
+            cues: [],
+            critique: res.critique,
+            audio_base64: res.audio_base64,
+            audio_mime_type: res.audio_mime_type,
+            tts_provider: res.tts_provider,
+            created_ticket_ids: res.created_ticket_ids ?? [],
+            scheduled_reminder_ids: res.scheduled_reminder_ids ?? [],
+            tool_trace: res.tool_trace ?? [],
+            engine_used: res.engine_used,
+          });
+        })
+        .catch(() => {
+          setIsThinking(false);
+          setSubtitle('Koneksi ke Rin sedang tersendat — coba kirim ulang ya.');
+        });
     },
-    [audioEngine, selectedVoice, voiceEnabled],
+    [audioEngine, selectedVoice, sessionId, voiceEnabled],
   );
 
   const handleTestVoice = useCallback(() => {
     audioEngine.unlock();
     const greeting =
-      'Hai! Aku Rin. Sekarang suaraku pakai VoxCPM 2 empat puluh delapan kilohertz langsung di Mac kamu, fasih bahasa Indonesia yang lembut dan natural. Kita atur prioritas kamu pelan-pelan ya hari ini!';
+      'Hai! Aku Rin. Suaraku sudah aktif dan siap nemenin kamu ngobrol. Ada tugas atau deadline yang mau kita beresin bareng hari ini?';
     setEmotion('happy');
     setAnimationSignal((s) => ({ anim: 'wave', seq: s.seq + 1 }));
     setSubtitle(greeting);
@@ -457,10 +493,6 @@ export const App: React.FC = () => {
     setActiveStyleId(style.id);
   }, []);
 
-  const handlePlayPose = useCallback((pose: InteractivePoseId) => {
-    void sceneRef.current?.playInteractivePose(pose, true);
-  }, []);
-
   const handleUploadGlb = useCallback((file: File) => {
     void sceneRef.current?.loadCustomGlbFile(file);
   }, []);
@@ -476,13 +508,14 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#1e2230] text-slate-100">
+    <div className="flex h-[100dvh] w-full max-w-[100vw] overflow-hidden bg-[#141828] text-slate-100">
       {/* Main Haerin Studio Video-Call Viewport */}
       <main className="relative flex-1 h-full min-w-0">
         <AvatarStage
           emotion={emotion}
           animationSignal={animationSignal}
           isThinking={isThinking}
+          isListening={isRecording}
           isSpeaking={isSpeaking}
           isConnected={isConnected}
           autoplayBlocked={autoplayBlocked}
@@ -499,7 +532,6 @@ export const App: React.FC = () => {
           onSelectCameraPreset={setCameraPreset}
           onCycleLightMode={handleCycleLightMode}
           onToggleZenMode={() => setZenMode((v) => !v)}
-          onPlayPose={handlePlayPose}
           onUploadGlb={handleUploadGlb}
           onUnlockAudio={() => audioEngine.unlock()}
           onTestVoice={handleTestVoice}
@@ -562,7 +594,7 @@ export const App: React.FC = () => {
         }}
       />
 
-      {/* Haerin Styles & Zero-TTS Native Voice Settings Modal */}
+      {/* Haerin Styles & Natural Indonesian Voice Settings Modal */}
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -572,7 +604,6 @@ export const App: React.FC = () => {
         onSelectVoice={setSelectedVoice}
         onTestVoice={handleTestVoice}
         onSelectStyle={handleSelectStyle}
-        onPlayPose={handlePlayPose}
         onUploadGlb={handleUploadGlb}
         onTestExpression={(em, anim) => {
           setEmotion(em);

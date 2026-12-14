@@ -101,7 +101,13 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
   ];
 
   return (
-    <aside className="fixed inset-y-3 right-3 z-30 flex w-[min(94vw,430px)] flex-col rounded-3xl border border-white/12 bg-zinc-950/90 shadow-2xl backdrop-blur-2xl lg:static lg:inset-auto lg:m-3 lg:ml-0 lg:w-[410px] lg:shrink-0">
+    <>
+      <div
+        onClick={onClose}
+        className="fixed inset-0 z-30 bg-black/45 backdrop-blur-xs lg:hidden"
+        aria-hidden="true"
+      />
+      <aside className="fixed inset-x-2.5 bottom-[max(0.65rem,env(safe-area-inset-bottom))] top-[max(3.5rem,env(safe-area-inset-top))] sm:inset-y-3 sm:left-auto sm:right-3 sm:w-[410px] z-40 flex flex-col rounded-3xl border border-white/12 bg-zinc-950/92 shadow-2xl backdrop-blur-2xl lg:static lg:inset-auto lg:m-3 lg:ml-0 lg:w-[410px] lg:shrink-0">
       {/* Header + Navigation Tabs */}
       <div className="border-b border-white/10 p-3">
         <div className="flex items-center justify-between mb-2.5">
@@ -259,5 +265,6 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
         )}
       </div>
     </aside>
+    </>
   );
 };

@@ -39,8 +39,8 @@ VOXCPM2_VOICE_PROFILES: dict[str, VoxCPM2VoiceProfile] = {
         id="haerin_soft",
         label="Haerin Soft Indo (VoxCPM2 48kHz · Lembut, Manis & Natural · Recommended)",
         instruct=(
-            "A cute young Asian woman in her early twenties, soft gentle sweet voice, "
-            "calm warm natural Indonesian speaking style"
+            "A cute young Korean-Asian woman in her early twenties with Haerin's soft, breathy, "
+            "calm crystalline vocal timbre and gentle melodic cadence, speaking warm natural Indonesian"
         ),
         style="Soft Asian Idol · Native Bahasa Indonesia",
     ),

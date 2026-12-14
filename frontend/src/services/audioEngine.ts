@@ -175,7 +175,7 @@ export class NaturalAudioEngine {
     }
   }
 
-  /** Synthesizes and plays text directly via backend Natural Neural TTS API. */
+  /** Synthesizes and plays text directly via backend Haerin Neural Voice API. */
   async speakTextViaApi(
     text: string,
     emotion: AvatarEmotion = 'warm',
@@ -185,24 +185,33 @@ export class NaturalAudioEngine {
     if (!cleaned) return;
     this.unlock();
 
-    const resp = await fetch(apiUrl('/api/v1/voice/synthesize'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: cleaned,
-        emotion,
-        voice_override: voiceOverride || null,
-      }),
-    });
-    if (!resp.ok) {
-      this.onError?.(`Gagal sintesis suara (${resp.status}).`);
-      return;
+    try {
+      const resp = await fetch(apiUrl('/api/v1/voice/synthesize'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: cleaned,
+          emotion,
+          voice_override: voiceOverride || null,
+        }),
+      });
+      if (!resp.ok) {
+        this.onError?.(`Gagal memutar suara (${resp.status}). Coba lagi sebentar ya.`);
+        return;
+      }
+      const mimeType = resp.headers.get('content-type') || 'audio/wav';
+      const buf = await resp.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + step));
+      }
+      await this.playBase64Audio(btoa(bin), mimeType);
+    } catch (err) {
+      console.warn('[AudioEngine] speakTextViaApi failed:', err);
+      this.onError?.('Koneksi suara sedang terganggu — coba klik tombol Suara lagi.');
     }
-    const buf = await resp.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    await this.playBase64Audio(btoa(bin), resp.headers.get('content-type') || 'audio/mpeg');
   }
 
   /** Instant barge-in stop (<20ms). */
@@ -456,7 +465,10 @@ export class VoiceInputController {
       const buf = await blob.arrayBuffer();
       const bytes = new Uint8Array(buf);
       let bin = '';
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + step));
+      }
       opts.onAudioBlob(btoa(bin), mimeType.split(';')[0]);
     };
 
@@ -494,7 +506,10 @@ export class VoiceInputController {
         if (pcm16.byteLength > 1600) {
           const bytes = new Uint8Array(pcm16.buffer);
           let bin = '';
-          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          const step = 0x8000;
+          for (let i = 0; i < bytes.length; i += step) {
+            bin += String.fromCharCode(...bytes.subarray(i, i + step));
+          }
           onComplete(btoa(bin), 16000);
         }
       }

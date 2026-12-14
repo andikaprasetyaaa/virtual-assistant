@@ -86,7 +86,7 @@ export const ProactiveToastStack: React.FC<ProactiveToastStackProps> = ({
   if (alerts.length === 0 || zenMode) return null;
 
   return (
-    <div className="pointer-events-none fixed top-16 left-4 z-40 flex flex-col items-start gap-2">
+    <div className="pointer-events-none fixed top-[max(3.5rem,calc(env(safe-area-inset-top)+2.75rem))] left-3 sm:top-16 sm:left-4 z-40 flex flex-col items-start gap-2">
       {/* Compact Animated Bell Pill when notifications are hidden */}
       {!expanded && (
         <button
@@ -116,13 +116,13 @@ export const ProactiveToastStack: React.FC<ProactiveToastStackProps> = ({
         >
           {/* Compact Hide Controls Bar */}
           <div className="pointer-events-auto flex items-center justify-between px-1">
-            <span className="text-[10px] font-medium tracking-wide uppercase text-violet-200/80 drop-shadow">
+            <span className="text-[10px] font-medium tracking-wide uppercase text-white/65 drop-shadow">
               Notifikasi ({alerts.length})
             </span>
             <button
               type="button"
               onClick={smoothHidePanel}
-              className="flex items-center gap-1 rounded-full border border-white/15 bg-slate-950/70 px-2.5 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-xl transition hover:bg-white/15 hover:text-white cursor-pointer focus:outline-none"
+              className="flex items-center gap-1 rounded-full border border-white/15 bg-black/68 px-2.5 py-0.5 text-[10px] font-medium text-white/80 backdrop-blur-xl transition hover:bg-white/15 hover:text-white cursor-pointer focus:outline-none"
             >
               <ChevronUp className="h-3 w-3" />
               <span>Sembunyikan</span>

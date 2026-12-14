@@ -28,6 +28,31 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const apiClient = {
   getHealth: () => request<HealthStatus>('/api/v1/health'),
 
+  chat: (payload: {
+    session_id: string;
+    message: string;
+    voice_enabled: boolean;
+    voice_override?: string | null;
+  }) =>
+    request<{
+      session_id: string;
+      display_text: string;
+      spoken_text: string;
+      emotion: string;
+      animation: string;
+      critique?: TicketAuditResponse['assessment'] | null;
+      audio_base64?: string | null;
+      audio_mime_type?: string | null;
+      tts_provider?: string | null;
+      created_ticket_ids: string[];
+      scheduled_reminder_ids: string[];
+      tool_trace: string[];
+      engine_used: string;
+    }>('/api/v1/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   getChatHistory: (sessionId: string) =>
     request<
       Array<{

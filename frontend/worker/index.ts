@@ -1,0 +1,720 @@
+/**
+ * RIN Cloudflare Worker — Full-Stack Edge API, Real-Time WebSocket Call Server,
+ * Natural Haerin-Tuned Indonesian Voice Engine, D1 Persistence, and SPA Asset Server.
+ */
+import { runAssistantTurn } from './assistant';
+import { asPriority, safeJsonArray, ticketDto } from './domain';
+import {
+  GeminiClient,
+  VOICE_OPTIONS,
+  bytesToBase64,
+  haerinVoiceStyle,
+  resolveVoice,
+} from './gemini';
+import { Repo, searchKnowledge } from './repo';
+import {
+  auditExistingTicket,
+  createAuditedTicket,
+  dailyTriage,
+  reminderEvent,
+  scanBreakdownNudges,
+} from './usecases';
+
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
+
+const BUILTIN_SKILLS = [
+  {
+    name: 'ticketing_critical_audit',
+    category: 'planning',
+    description: 'Evaluasi risiko deadline, bentrok beban kerja, dan penolakan kritis (devil’s advocate).',
+    enabled: true,
+  },
+  {
+    name: 'atomic_task_breakdown',
+    category: 'planning',
+    description: 'Memecah tugas besar/abstrak menjadi 3–5 langkah fokus 25–45 menit.',
+    enabled: true,
+  },
+  {
+    name: 'proactive_reminders',
+    category: 'automation',
+    description: 'Pengingat fokus & checkpoint deadline otomatis ke Web & Telegram.',
+    enabled: true,
+  },
+  {
+    name: 'long_term_memory',
+    category: 'memory',
+    description: 'Menyimpan preferensi kerja, batasan, dan keputusan penting di Cloudflare D1.',
+    enabled: true,
+  },
+  {
+    name: 'knowledge_rag',
+    category: 'knowledge',
+    description: 'Pencarian konteks dokumen SOP, OKR, dan catatan sistem pribadi.',
+    enabled: true,
+  },
+  {
+    name: 'haerin_neural_voice',
+    category: 'voice',
+    description: 'Suara neural Bahasa Indonesia lembut berlogat & bernada Haerin via Gemini 3.8 Audio.',
+    enabled: true,
+  },
+];
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS },
+  });
+}
+
+async function readJson<T = Record<string, unknown>>(req: Request): Promise<T> {
+  try {
+    return (await req.json()) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
+function getGemini(env: Env): GeminiClient | null {
+  const key = env.GOOGLE_API_KEY?.trim();
+  return key ? new GeminiClient(key) : null;
+}
+
+async function synthesizeReplyAudio(
+  env: Env,
+  text: string,
+  emotion: string,
+  voiceOverride?: string | null,
+): Promise<{ audio_base64: string; audio_mime_type: string; tts_provider: string } | null> {
+  const gemini = getGemini(env);
+  const cleaned = text.trim();
+  if (!gemini || !cleaned) return null;
+  const voice = resolveVoice(voiceOverride, env.TTS_DEFAULT_VOICE || 'Leda');
+  try {
+    const wav = await gemini.synthesize(
+      env.TTS_MODEL || 'gemini-3.8-flash-lite-tts',
+      cleaned.slice(0, 700),
+      voice,
+      haerinVoiceStyle(emotion),
+    );
+    return {
+      audio_base64: bytesToBase64(wav),
+      audio_mime_type: 'audio/wav',
+      tts_provider: `${env.TTS_MODEL || 'gemini-3.8-flash-lite-tts'}:${voice}`,
+    };
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        message: 'tts_synthesis_failed',
+        voice,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return null;
+  }
+}
+
+async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+  const path = url.pathname;
+  const method = request.method;
+  const repo = new Repo(env.DB);
+  const chatModel = env.CHAT_MODEL || 'gemini-3.5-flash-lite';
+  const ttsModel = env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
+  const defaultVoice = env.TTS_DEFAULT_VOICE || 'Leda';
+  const assistantName = env.ASSISTANT_NAME || 'Rin';
+  const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Jakarta';
+  const telegramConfigured = Boolean(env.TELEGRAM_BOT_TOKEN?.trim());
+
+  // 1) Health
+  if (path === '/api/v1/health' && method === 'GET') {
+    const chatIds = (env.TELEGRAM_CHAT_IDS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return json({
+      status: 'ok',
+      assistant_name: assistantName,
+      language: 'id',
+      strictness: 'balanced',
+      agents: {
+        framework: 'Cloudflare Edge + Gemini Orchestrator',
+        mode: env.GOOGLE_API_KEY ? 'live-edge' : 'offline-no-key',
+        model: chatModel,
+        root_agent: 'rin_edge_orchestrator',
+        sub_agents: ['ticketing_agent', 'critical_advisor', 'breakdown_planner', 'memory_rag_agent'],
+        memory_service: 'Cloudflare D1 SQLite',
+      },
+      voice: {
+        tts_provider: ttsModel,
+        default_voice: defaultVoice,
+        stt_provider: 'indonesian_pcm',
+      },
+      scheduler_running: true,
+      telegram: {
+        configured: telegramConfigured,
+        running: telegramConfigured,
+        allowed_chat_ids_count: chatIds.length,
+        webapp_url: url.origin,
+        voice_replies: true,
+      },
+      active_ws_calls: 1,
+    });
+  }
+
+  // 2) Chat & History
+  if (path === '/api/v1/chat' && method === 'POST') {
+    const body = await readJson<{
+      session_id?: string;
+      message?: string;
+      voice_enabled?: boolean;
+      voice_override?: string | null;
+    }>(request);
+    const sessionId = (body.session_id || 'default').slice(0, 80);
+    const message = (body.message || '').trim();
+    if (!message) return json({ error: 'message is required' }, 400);
+    const gemini = getGemini(env);
+    if (!gemini) return json({ error: 'GOOGLE_API_KEY secret is not configured' }, 503);
+
+    await repo.addMessage(sessionId, 'user', message);
+    const turn = await runAssistantTurn(
+      { repo, gemini, model: chatModel, name: assistantName, timezone },
+      sessionId,
+      message,
+    );
+    await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
+
+    const audio = body.voice_enabled
+      ? await synthesizeReplyAudio(env, turn.spoken_text, turn.emotion, body.voice_override)
+      : null;
+
+    return json({
+      session_id: sessionId,
+      ...turn,
+      cues: [{ emotion: turn.emotion, animation: turn.animation, position_ratio: 0, intensity: 1 }],
+      audio_base64: audio?.audio_base64 ?? null,
+      audio_mime_type: audio?.audio_mime_type ?? null,
+      tts_provider: audio?.tts_provider ?? ttsModel,
+    });
+  }
+
+  const histMatch = /^\/api\/v1\/chat\/([^/]+)\/history$/.exec(path);
+  if (histMatch && method === 'GET') {
+    const rows = await repo.history(decodeURIComponent(histMatch[1]), 60);
+    return json(
+      rows.map((r) => ({
+        id: r.id,
+        role: r.role,
+        content: r.content,
+        emotion: r.emotion,
+        animation: r.animation,
+        created_at: r.created_at,
+      })),
+    );
+  }
+
+  // 3) Tickets + Audit + Subtasks + Triage
+  if (path === '/api/v1/tickets' && method === 'GET') {
+    const activeOnly = url.searchParams.get('active_only') === 'true';
+    const list = await repo.listTickets(activeOnly);
+    return json(list.map(ticketDto));
+  }
+
+  if (path === '/api/v1/tickets' && method === 'POST') {
+    const body = await readJson<{
+      title?: string;
+      description?: string;
+      priority?: string;
+      deadline?: string | null;
+      estimated_minutes?: number;
+      auto_breakdown?: boolean;
+    }>(request);
+    const title = (body.title || '').trim();
+    if (!title) return json({ error: 'title is required' }, 400);
+    const deadline =
+      body.deadline && Number.isFinite(Date.parse(body.deadline))
+        ? new Date(body.deadline).toISOString()
+        : null;
+    const res = await createAuditedTicket(
+      repo,
+      {
+        title: title.slice(0, 160),
+        description: (body.description || '').slice(0, 2000),
+        priority: asPriority(body.priority),
+        deadline,
+        estimatedMinutes: Math.max(15, Math.min(2400, Number(body.estimated_minutes) || 60)),
+      },
+      { autoBreakdown: body.auto_breakdown !== false, scheduleReminders: true },
+    );
+    return json({ ...res, ticket: res.ticket ? ticketDto(res.ticket) : null }, 201);
+  }
+
+  const auditMatch = /^\/api\/v1\/tickets\/([^/]+)\/audit$/.exec(path);
+  if (auditMatch && method === 'POST') {
+    const ref = decodeURIComponent(auditMatch[1]);
+    const schedule = url.searchParams.get('schedule_reminders') !== 'false';
+    const res = await auditExistingTicket(repo, ref, schedule);
+    if (!res) return json({ error: 'Ticket not found' }, 404);
+    return json({ ...res, ticket: res.ticket ? ticketDto(res.ticket) : null });
+  }
+
+  const ticketMatch = /^\/api\/v1\/tickets\/([^/]+)$/.exec(path);
+  if (ticketMatch) {
+    const ref = decodeURIComponent(ticketMatch[1]);
+    if (method === 'PATCH') {
+      const patch = await readJson(request);
+      const updated = await repo.updateTicket(ref, patch);
+      if (!updated) return json({ error: 'Ticket not found' }, 404);
+      return json(ticketDto(updated));
+    }
+    if (method === 'DELETE') {
+      const ok = await repo.deleteTicket(ref);
+      return json({ deleted: ok }, ok ? 200 : 404);
+    }
+  }
+
+  const subMatch = /^\/api\/v1\/subtasks\/([^/]+)$/.exec(path);
+  if (subMatch && method === 'PATCH') {
+    const body = await readJson<{ is_done?: boolean }>(request);
+    const updated = await repo.toggleSubtask(decodeURIComponent(subMatch[1]), Boolean(body.is_done));
+    if (!updated) return json({ error: 'Subtask not found' }, 404);
+    return json(updated);
+  }
+
+  if (path === '/api/v1/triage' && method === 'GET') {
+    return json(await dailyTriage(repo));
+  }
+
+  // 4) Reminders
+  if (path === '/api/v1/reminders' && method === 'GET') {
+    const rows = await repo.listReminders();
+    return json(
+      rows.map((r) => ({
+        ...r,
+        channel_targets: safeJsonArray(r.channel_targets),
+      })),
+    );
+  }
+
+  if (path === '/api/v1/reminders' && method === 'POST') {
+    const body = await readJson<{
+      title?: string;
+      message?: string;
+      in_minutes?: number;
+      remind_at?: string;
+      ticket_id?: string | null;
+    }>(request);
+    const title = (body.title || '').trim();
+    if (!title) return json({ error: 'title is required' }, 400);
+    const remindAt =
+      body.remind_at && Number.isFinite(Date.parse(body.remind_at))
+        ? new Date(body.remind_at).toISOString()
+        : new Date(Date.now() + Math.max(1, Number(body.in_minutes) || 20) * 60_000).toISOString();
+    const row = await repo.createReminder({
+      title: title.slice(0, 120),
+      message: (body.message || title).slice(0, 500),
+      remindAt,
+      ticketId: body.ticket_id ?? null,
+    });
+    return json({ ...row, channel_targets: safeJsonArray(row.channel_targets) }, 201);
+  }
+
+  if (path === '/api/v1/reminders/scan-breakdowns' && method === 'POST') {
+    return json(await scanBreakdownNudges(repo));
+  }
+
+  const snoozeMatch = /^\/api\/v1\/reminders\/([^/]+)\/snooze$/.exec(path);
+  if (snoozeMatch && method === 'POST') {
+    const mins = Math.max(1, Number(url.searchParams.get('minutes')) || 30);
+    const row = await repo.snoozeReminder(decodeURIComponent(snoozeMatch[1]), mins);
+    if (!row) return json({ error: 'Reminder not found' }, 404);
+    return json({ ...row, channel_targets: safeJsonArray(row.channel_targets) });
+  }
+
+  const completeMatch = /^\/api\/v1\/reminders\/([^/]+)\/complete$/.exec(path);
+  if (completeMatch && method === 'POST') {
+    await repo.completeReminder(decodeURIComponent(completeMatch[1]));
+    return json({ status: 'completed' });
+  }
+
+  // 5) Memories
+  if (path === '/api/v1/memories' && method === 'GET') {
+    const q = url.searchParams.get('query') || undefined;
+    const rows = await repo.listMemories(q);
+    return json(
+      rows.map((m) => ({
+        ...m,
+        user_id: 'default',
+        tags: safeJsonArray(m.tags),
+      })),
+    );
+  }
+
+  if (path === '/api/v1/memories' && method === 'POST') {
+    const body = await readJson<{ content?: string; category?: string; importance?: number }>(request);
+    const content = (body.content || '').trim();
+    if (!content) return json({ error: 'content is required' }, 400);
+    const row = await repo.addMemory(content.slice(0, 600), body.category || 'fact', Number(body.importance) || 3);
+    return json({ ...row, user_id: 'default', tags: safeJsonArray(row.tags) }, 201);
+  }
+
+  const memMatch = /^\/api\/v1\/memories\/([^/]+)$/.exec(path);
+  if (memMatch && method === 'DELETE') {
+    const deleted = await repo.deleteMemory(decodeURIComponent(memMatch[1]));
+    return json({ deleted }, deleted ? 200 : 404);
+  }
+
+  // 6) Knowledge RAG
+  if (path === '/api/v1/knowledge' && method === 'GET') {
+    const rows = await repo.listKnowledge();
+    return json(
+      rows.map((d) => ({
+        id: d.id,
+        title: d.title,
+        source_path: 'cloudflare-d1',
+        tags: safeJsonArray(d.tags),
+        chunk_count: Math.max(1, d.content.split(/\n{2,}/).filter((c) => c.trim()).length),
+        preview: d.content.slice(0, 220),
+        updated_at: d.updated_at,
+      })),
+    );
+  }
+
+  if (path === '/api/v1/knowledge' && method === 'POST') {
+    const body = await readJson<{ title?: string; content?: string; tags?: string[] }>(request);
+    const title = (body.title || '').trim();
+    const content = (body.content || '').trim();
+    if (!title || !content) return json({ error: 'title and content are required' }, 400);
+    const row = await repo.addKnowledge(title.slice(0, 160), content.slice(0, 40_000), body.tags || []);
+    return json(
+      {
+        id: row.id,
+        title: row.title,
+        source_path: 'cloudflare-d1',
+        tags: safeJsonArray(row.tags),
+        chunk_count: Math.max(1, row.content.split(/\n{2,}/).filter((c) => c.trim()).length),
+        preview: row.content.slice(0, 220),
+        updated_at: row.updated_at,
+      },
+      201,
+    );
+  }
+
+  if (path === '/api/v1/knowledge/search' && method === 'GET') {
+    const q = (url.searchParams.get('q') || '').trim();
+    const docs = await repo.listKnowledge();
+    return json(searchKnowledge(docs, q, 5));
+  }
+
+  const kbMatch = /^\/api\/v1\/knowledge\/([^/]+)$/.exec(path);
+  if (kbMatch && method === 'DELETE') {
+    const deleted = await repo.deleteKnowledge(decodeURIComponent(kbMatch[1]));
+    return json({ deleted }, deleted ? 200 : 404);
+  }
+
+  // 7) Skills & Connectors
+  if (path === '/api/v1/skills' && method === 'GET') {
+    return json({
+      skills: BUILTIN_SKILLS,
+      connectors: [
+        {
+          name: 'telegram_botfather',
+          description: 'Kirim reminder proaktif & buka Web App Live2D langsung dari Telegram.',
+          configured: telegramConfigured,
+        },
+        {
+          name: 'cloudflare_d1_storage',
+          description: 'Penyimpanan persisten tiket, subtask, memori & knowledge di edge APAC.',
+          configured: true,
+        },
+        {
+          name: 'gemini_3_8_haerin_voice',
+          description: 'Mesin suara neural Bahasa Indonesia bernada & berlogat lembut ala Haerin.',
+          configured: Boolean(env.GOOGLE_API_KEY?.trim()),
+        },
+      ],
+    });
+  }
+
+  // 8) Voice Catalog, Synthesis (Haerin Indonesian Neural WAV), & Transcription
+  if (path === '/api/v1/voice/voices' && method === 'GET') {
+    return json({
+      active_provider: ttsModel,
+      default_voice: defaultVoice,
+      curated_voices: VOICE_OPTIONS.map((v) => ({
+        id: v.id,
+        label: v.label,
+        provider: ttsModel,
+        language: 'id',
+      })),
+    });
+  }
+
+  if (path === '/api/v1/voice/synthesize' && method === 'POST') {
+    const body = await readJson<{
+      text?: string;
+      emotion?: string;
+      voice_override?: string | null;
+    }>(request);
+    const text = (body.text || '').trim();
+    if (!text) return json({ error: 'text is required' }, 400);
+    const gemini = getGemini(env);
+    if (!gemini) return json({ error: 'GOOGLE_API_KEY secret is not configured' }, 503);
+
+    const voice = resolveVoice(body.voice_override, defaultVoice);
+    const emotion = body.emotion || 'warm';
+    try {
+      const wav = await gemini.synthesize(ttsModel, text.slice(0, 700), voice, haerinVoiceStyle(emotion));
+      return new Response(wav, {
+        status: 200,
+        headers: {
+          'Content-Type': 'audio/wav',
+          'Cache-Control': 'no-store',
+          'X-Rin-Voice': voice,
+          ...CORS_HEADERS,
+        },
+      });
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          message: 'voice_synthesize_error',
+          voice,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+      return json({ error: 'Gagal mensintesis suara Haerin. Coba ulangi sebentar lagi.' }, 502);
+    }
+  }
+
+  if (path === '/api/v1/voice/transcribe' && method === 'POST') {
+    const body = await readJson<{ audio_base64?: string; mime_type?: string }>(request);
+    if (!body.audio_base64) return json({ error: 'audio_base64 is required' }, 400);
+    const gemini = getGemini(env);
+    if (!gemini) return json({ error: 'GOOGLE_API_KEY secret is not configured' }, 503);
+    const transcript = await gemini.transcribeAudio(chatModel, body.audio_base64, body.mime_type || 'audio/webm');
+    return json({ text: transcript });
+  }
+
+  return json({ error: 'Not Found' }, 404);
+}
+
+function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx: ExecutionContext): Response {
+  if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+    return new Response('Expected WebSocket upgrade', { status: 426 });
+  }
+
+  const pair = new WebSocketPair();
+  const [client, server] = Object.values(pair);
+  server.accept();
+
+  const repo = new Repo(env.DB);
+  const chatModel = env.CHAT_MODEL || 'gemini-3.5-flash-lite';
+  const ttsModel = env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
+  const assistantName = env.ASSISTANT_NAME || 'Rin';
+  const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Jakarta';
+
+  const send = (payload: Record<string, unknown>) => {
+    try {
+      server.send(JSON.stringify(payload));
+    } catch {
+      // Socket closed
+    }
+  };
+
+  send({
+    type: 'ready',
+    session_id: sessionId,
+    assistant_name: assistantName,
+    tts_provider: ttsModel,
+  });
+
+  // Deliver any due web reminders on connect
+  ctx.waitUntil(
+    repo
+      .claimDueReminders('web', 3)
+      .then((due) => {
+        for (const r of due) send(reminderEvent(r));
+      })
+      .catch(() => {}),
+  );
+
+  let activeGeneration = 0;
+
+  const processUserTurn = async (userText: string, voiceEnabled: boolean, voiceOverride?: string | null) => {
+    const gen = ++activeGeneration;
+    const gemini = getGemini(env);
+    if (!gemini) {
+      send({ type: 'error', message: 'GOOGLE_API_KEY belum terpasang di Cloudflare Worker.' });
+      return;
+    }
+
+    send({ type: 'assistant_thinking', emotion: 'thinking', animation: 'tilt' });
+    await repo.addMessage(sessionId, 'user', userText);
+
+    const turn = await runAssistantTurn(
+      { repo, gemini, model: chatModel, name: assistantName, timezone },
+      sessionId,
+      userText,
+    );
+    if (gen !== activeGeneration) return; // Interrupted by barge-in
+
+    await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
+
+    const audio = voiceEnabled
+      ? await synthesizeReplyAudio(env, turn.spoken_text, turn.emotion, voiceOverride)
+      : null;
+    if (gen !== activeGeneration) return;
+
+    send({
+      type: 'assistant_reply',
+      session_id: sessionId,
+      ...turn,
+      cues: [{ emotion: turn.emotion, animation: turn.animation, position_ratio: 0, intensity: 1 }],
+      audio_base64: audio?.audio_base64 ?? null,
+      audio_mime_type: audio?.audio_mime_type ?? null,
+      tts_provider: audio?.tts_provider ?? ttsModel,
+    });
+  };
+
+  server.addEventListener('message', (ev) => {
+    ctx.waitUntil(
+      (async () => {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        const type = msg.type;
+        if (type === 'ping') {
+          send({ type: 'pong' });
+          const due = await repo.claimDueReminders('web', 2).catch(() => []);
+          for (const r of due) send(reminderEvent(r));
+          return;
+        }
+        if (type === 'interrupt') {
+          activeGeneration += 1;
+          send({ type: 'interrupted' });
+          return;
+        }
+        if (type === 'user_text') {
+          const text = String(msg.text || '').trim();
+          if (!text) return;
+          const voiceEnabled = msg.voice_enabled !== false;
+          const voiceOverride = typeof msg.voice_override === 'string' ? msg.voice_override : null;
+          await processUserTurn(text, voiceEnabled, voiceOverride);
+          return;
+        }
+        if (type === 'user_pcm_audio' || type === 'user_audio') {
+          const gemini = getGemini(env);
+          if (!gemini) {
+            send({ type: 'error', message: 'GOOGLE_API_KEY belum terpasang di Cloudflare Worker.' });
+            return;
+          }
+          send({ type: 'assistant_thinking', emotion: 'thinking', animation: 'lean_in' });
+          try {
+            const transcript =
+              type === 'user_pcm_audio'
+                ? await gemini.transcribePcm(
+                    chatModel,
+                    String(msg.pcm_base64 || ''),
+                    Number(msg.sample_rate) || 16000,
+                  )
+                : await gemini.transcribeAudio(
+                    chatModel,
+                    String(msg.audio_base64 || ''),
+                    String(msg.mime_type || 'audio/webm'),
+                  );
+            if (!transcript || /^silence$/i.test(transcript)) {
+              send({
+                type: 'transcription_empty',
+                message: 'Suaramu belum terdengar jelas — coba bicara sedikit lebih dekat ya.',
+              });
+              return;
+            }
+            send({ type: 'user_transcript', text: transcript });
+            const voiceEnabled = msg.voice_enabled !== false;
+            const voiceOverride = typeof msg.voice_override === 'string' ? msg.voice_override : null;
+            await processUserTurn(transcript, voiceEnabled, voiceOverride);
+          } catch (err) {
+            console.error(JSON.stringify({ message: 'ws_stt_error', error: String(err) }));
+            send({ type: 'error', message: 'Gagal mengenali suara. Coba ucapkan lagi ya.' });
+          }
+        }
+      })(),
+    );
+  });
+
+  return new Response(null, { status: 101, webSocket: client });
+}
+
+async function dispatchTelegramReminders(env: Env): Promise<void> {
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  const chatIds = (env.TELEGRAM_CHAT_IDS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!token || chatIds.length === 0) return;
+
+  const repo = new Repo(env.DB);
+  const due = await repo.claimDueReminders('telegram', 10);
+  for (const r of due) {
+    const text = `🔔 ${r.title}\n\n${r.message}`;
+    for (const chatId of chatIds) {
+      await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text }),
+      }).catch((err) => {
+        console.error(JSON.stringify({ message: 'telegram_send_failed', error: String(err) }));
+      });
+    }
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (request.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    const wsMatch = /^\/ws\/call\/([^/]+)$/.exec(url.pathname);
+    if (wsMatch) {
+      return handleCallWebSocket(request, env, decodeURIComponent(wsMatch[1]), ctx);
+    }
+
+    if (url.pathname.startsWith('/api/')) {
+      try {
+        return await handleApi(request, env, url);
+      } catch (err) {
+        console.error(
+          JSON.stringify({
+            message: 'api_unhandled_error',
+            method: request.method,
+            path: url.pathname,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+        return json({ error: 'Internal Server Error' }, 500);
+      }
+    }
+
+    return env.ASSETS.fetch(request);
+  },
+
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      (async () => {
+        const repo = new Repo(env.DB);
+        await scanBreakdownNudges(repo);
+        await dispatchTelegramReminders(env);
+      })(),
+    );
+  },
+} satisfies ExportedHandler<Env>;

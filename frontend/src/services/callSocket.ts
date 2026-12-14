@@ -111,6 +111,10 @@ export class CallSocketClient {
     this.ws = null;
   }
 
+  get isOpen(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
   sendText(text: string, voiceEnabled: boolean, voiceOverride?: string): void {
     this.send({
       type: 'user_text',

@@ -354,6 +354,11 @@ const LIVE2D_VERTEX_SHADER = /* glsl */ `
   uniform float uBodyBounce;
   uniform float uHairSwingX;
   uniform float uHairBounceY;
+  uniform float uArmLiftL;
+  uniform float uArmLiftR;
+  uniform float uArmSwayL;
+  uniform float uArmSwayR;
+  uniform float uShoulderLift;
 
   varying vec2 vUv;
   varying float vDepth;
@@ -367,11 +372,43 @@ const LIVE2D_VERTEX_SHADER = /* glsl */ `
 
     vec3 pos = position;
 
-    // 1) Silky Live2D Breathing, Gentle Chest Rise & Waist-Pivoted Body Lean (anchored cleanly at hips!)
+    // 1) Silky Live2D Breathing, Gentle Chest/Shoulder Rise & Waist-Pivoted Body Lean (anchored cleanly at hips!)
     float bodyZone = smoothstep(uNeckV - 0.04, uShoulderV + 0.06, vImg);
     float hipAnchor = smoothstep(0.98, 0.36, vImg);
-    pos.y += uBreath * 0.011 * bodyZone * hipAnchor + uBodyBounce * 0.024;
-    pos.x += (uv.x - uFaceCx) * uBreath * 0.013 * bodyZone * hipAnchor;
+    float shoulderBand = smoothstep(uNeckV + 0.02, uShoulderV + 0.04, vImg) * (1.0 - smoothstep(uShoulderV + 0.24, uShoulderV + 0.44, vImg));
+    pos.y += uBreath * 0.012 * bodyZone * hipAnchor + uBodyBounce * 0.024 + uShoulderLift * 0.011 * shoulderBand;
+    pos.x += (uv.x - uFaceCx) * uBreath * 0.014 * bodyZone * hipAnchor;
+
+    // 1b) Articulated Natural Human Shoulder, Upper-Arm & Forearm/Hand Gesture Rig
+    // Strictly masked BELOW shoulder line & OUTSIDE neck/torso core so face & collar stay 100% undistorted!
+    float armVert = smoothstep(uShoulderV - 0.01, uShoulderV + 0.085, vImg);
+    float forearmArc = smoothstep(uShoulderV + 0.05, min(0.96, uShoulderV + 0.32), vImg);
+    float leftArmMask = smoothstep(uFaceCx - uFaceW * 0.44, uFaceCx - uFaceW * 0.88, uv.x) * armVert;
+    float rightArmMask = smoothstep(uFaceCx + uFaceW * 0.44, uFaceCx + uFaceW * 0.88, uv.x) * armVert;
+
+    if (leftArmMask > 0.001) {
+      vec2 shPivotL = vec2((uFaceCx - uFaceW * 0.68 - 0.5) * 2.0 * uAspect, (0.5 - (uShoulderV + 0.03)) * 2.0);
+      float angL = uArmLiftL * 0.085 * leftArmMask;
+      vec2 aRelL = pos.xy - shPivotL;
+      float cAL = cos(angL);
+      float sAL = sin(angL);
+      vec2 rotL = shPivotL + vec2(aRelL.x * cAL - aRelL.y * sAL, aRelL.x * sAL + aRelL.y * cAL);
+      pos.xy = mix(pos.xy, rotL, leftArmMask);
+      pos.x += (uArmSwayL * 0.024 - uArmLiftL * 0.010) * leftArmMask * (0.35 + 0.65 * forearmArc);
+      pos.y += uArmLiftL * 0.028 * leftArmMask * (0.30 + 0.70 * forearmArc);
+    }
+
+    if (rightArmMask > 0.001) {
+      vec2 shPivotR = vec2((uFaceCx + uFaceW * 0.68 - 0.5) * 2.0 * uAspect, (0.5 - (uShoulderV + 0.03)) * 2.0);
+      float angR = -uArmLiftR * 0.085 * rightArmMask;
+      vec2 aRelR = pos.xy - shPivotR;
+      float cAR = cos(angR);
+      float sAR = sin(angR);
+      vec2 rotR = shPivotR + vec2(aRelR.x * cAR - aRelR.y * sAR, aRelR.x * sAR + aRelR.y * cAR);
+      pos.xy = mix(pos.xy, rotR, rightArmMask);
+      pos.x += (uArmSwayR * 0.024 + uArmLiftR * 0.010) * rightArmMask * (0.35 + 0.65 * forearmArc);
+      pos.y += uArmLiftR * 0.028 * rightArmMask * (0.30 + 0.70 * forearmArc);
+    }
 
     // Fluid upper-body sway + subtle natural shoulder rock around waist pivot
     float swayPivot = clamp((0.92 - vImg) / 0.82, 0.0, 1.0);
@@ -750,6 +787,7 @@ export class HaerinCustom3DEngine {
   // Emotion, pose, headpat, blink, hair spring & lip-sync state
   private activeEmotion: AvatarEmotion = 'warm';
   private isThinking = false;
+  private isListening = false;
   private activePose: InteractivePoseId | null = null;
   private poseTimer = 0;
   private poseDuration = 2.6;
@@ -758,6 +796,30 @@ export class HaerinCustom3DEngine {
   private microGesture: AvatarAnimation = 'idle';
   private microGestureTimer = 0;
   private microGestureDuration = 1.4;
+
+  // Autonomous Natural Human Motion Director (zero manual triggers needed!)
+  private autoMotionKind:
+    | 'none'
+    | 'posture_shift'
+    | 'curious_tilt'
+    | 'gentle_glance'
+    | 'warm_settle'
+    | 'soft_acknowledge'
+    | 'welcome_greet' = 'welcome_greet';
+  private autoMotionTimer = 0;
+  private autoMotionDuration = 3.2;
+  private autoMotionCooldown = 4.2;
+  private autoMotionSide = 1;
+  private speechGesturePhase = 0;
+  private speechDominantSide = 1;
+  private speechSideTimer = 2.8;
+  private smoothSpeechEnergy = 0;
+  private listenNodTimer = 1.9;
+  private smoothArmLiftL = 0;
+  private smoothArmLiftR = 0;
+  private smoothArmSwayL = 0;
+  private smoothArmSwayR = 0;
+  private smoothShoulderLift = 0;
 
   private blinkCooldown = 2.4;
   private blinkPhase = 0;
@@ -883,6 +945,7 @@ export class HaerinCustom3DEngine {
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.style.cursor = 'grab';
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -1234,6 +1297,11 @@ export class HaerinCustom3DEngine {
       uBodyBounce: { value: 0 },
       uHairSwingX: { value: 0 },
       uHairBounceY: { value: 0 },
+      uArmLiftL: { value: 0 },
+      uArmLiftR: { value: 0 },
+      uArmSwayL: { value: 0 },
+      uArmSwayR: { value: 0 },
+      uShoulderLift: { value: 0 },
       uEyeL: { value: new THREE.Vector4(rig.eyeL.u, rig.eyeL.v, rig.eyeL.rx, rig.eyeL.ry) },
       uEyeR: { value: new THREE.Vector4(rig.eyeR.u, rig.eyeR.v, rig.eyeR.rx, rig.eyeR.ry) },
       uMouth: { value: new THREE.Vector4(rig.mouth.u, rig.mouth.v, rig.mouth.rx, rig.mouth.ry) },
@@ -1324,6 +1392,13 @@ export class HaerinCustom3DEngine {
     this.isThinking = thinking;
   }
 
+  setListening(listening: boolean): void {
+    if (listening && !this.isListening) {
+      this.listenNodTimer = 1.4;
+    }
+    this.isListening = listening;
+  }
+
   triggerAnimation(anim: AvatarAnimation): void {
     if (anim === 'wave') {
       this.playInteractivePose('greeting', false);
@@ -1342,26 +1417,39 @@ export class HaerinCustom3DEngine {
     this.cameraPreset = preset;
     const rig = this.activeRig;
     const isFull = rig?.fullBody ?? true;
+    const rigAspect = rig?.aspect ?? 0.56;
     const eyeWorldY = rig ? (0.5 - 0.5 * (rig.eyeL.v + rig.eyeR.v)) * 2.0 : 0.42;
     const crownWorldY = rig ? (0.5 - rig.headTopV) * 2.0 : 0.88;
 
+    // Responsive aspect-aware framing: guarantees zero horizontal cropping on tall mobile phones
+    // (Galaxy S22 Ultra 412x915, iPhone 390x844) as well as tablets and desktop widescreens!
+    const vw = Math.max(1, this.container.clientWidth);
+    const vh = Math.max(1, this.container.clientHeight);
+    const viewAspect = Math.max(0.38, vw / vh);
+    const isPortraitScreen = viewAspect < 0.88;
+    const halfFovTan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+    const zForWidth = (worldW: number) => (worldW * 0.5) / (halfFovTan * viewAspect);
+
     if (preset === 'closeup') {
-      // Intimate Genshin dialogue close-up focusing cleanly on Haerin's cat-eyes & lips
-      const z = isFull ? 1.24 : 1.72;
-      const y = eyeWorldY + 0.02;
+      const baseZ = isFull ? 1.24 : 1.72;
+      const desiredW = isFull ? rigAspect * 1.22 : rigAspect * 0.96;
+      const z = isPortraitScreen ? Math.max(baseZ, zForWidth(desiredW)) : baseZ;
+      const y = eyeWorldY + (isPortraitScreen ? 0.01 : 0.02);
       this.camPosTarget.set(0, y, z);
       this.camLookTarget.set(0, y - 0.01, 0);
     } else if (preset === 'portrait') {
-      // Video-call chest/shoulder portrait framing with crisp crown headroom below top HUD!
-      const z = isFull ? 2.16 : 2.74;
-      const baseY = isFull ? eyeWorldY - 0.12 : eyeWorldY - 0.03;
-      const y = Math.max(baseY, crownWorldY - (isFull ? 0.46 : 0.56));
+      const baseZ = isFull ? 2.16 : 2.74;
+      const desiredW = isFull ? rigAspect * 1.56 : rigAspect * 1.22;
+      const z = isPortraitScreen ? Math.max(baseZ, zForWidth(desiredW)) : baseZ;
+      const baseY = isFull ? eyeWorldY - (isPortraitScreen ? 0.14 : 0.12) : eyeWorldY - (isPortraitScreen ? 0.04 : 0.03);
+      const y = isPortraitScreen ? baseY : Math.max(baseY, crownWorldY - (isFull ? 0.46 : 0.56));
       this.camPosTarget.set(0, y, z);
       this.camLookTarget.set(0, y, 0);
     } else {
-      // Full Genshin Character Screen showcase with clean top/bottom HUD clearance!
-      const z = isFull ? 3.42 : 3.16;
-      const y = isFull ? Math.max(0.14, crownWorldY - 0.78) : 0.14;
+      const baseZ = isFull ? 3.42 : 3.16;
+      const desiredW = isFull ? rigAspect * 1.94 : rigAspect * 1.52;
+      const z = isPortraitScreen ? Math.max(baseZ, zForWidth(desiredW)) : baseZ;
+      const y = isFull ? Math.max(0.02, crownWorldY - (isPortraitScreen ? 0.72 : 0.78)) : 0.08;
       this.camPosTarget.set(0, y, z);
       this.camLookTarget.set(0, y, 0);
     }
@@ -1382,6 +1470,9 @@ export class HaerinCustom3DEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    if (this.activeRig) {
+      this.setCameraPreset(this.cameraPreset, false);
+    }
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
@@ -1583,16 +1674,26 @@ export class HaerinCustom3DEngine {
     const liveLookX = this.pointerX * pointerWeight + this.saccadeX * (1.0 - pointerWeight * 0.72);
     const liveLookY = this.pointerY * pointerWeight + this.saccadeY * (1.0 - pointerWeight * 0.72);
 
-    // 1) Organic Multi-Harmonic Idle Life + Expressive Mood Posture & Poses!
-    const idleHeadYaw = Math.sin(t * 0.53) * 0.11 + Math.sin(t * 1.17) * 0.04;
-    const idleHeadPitch = Math.sin(t * 0.71) * 0.06 + Math.cos(t * 0.38) * 0.04;
-    const idleHeadRoll = Math.sin(t * 0.66) * 0.042 + Math.cos(t * 0.29) * 0.022;
+    // 1) Organic Multi-Harmonic Human Breathing & Alive Idle Life (Zero robotic loops!)
+    const deepSigh = Math.pow(Math.max(0, Math.sin(t * 0.34)), 6) * 0.45;
+    const breathWave = Math.sin(t * 1.55) * 0.85 + Math.sin(t * 0.77 + 0.9) * 0.18 + deepSigh;
+
+    const idleHeadYaw = Math.sin(t * 0.47) * 0.10 + Math.sin(t * 1.03 + 0.8) * 0.035;
+    const idleHeadPitch = Math.sin(t * 0.62) * 0.055 + Math.cos(t * 0.31) * 0.035;
+    const idleHeadRoll = Math.sin(t * 0.58) * 0.044 + Math.cos(t * 0.27) * 0.022;
 
     let targetYaw = THREE.MathUtils.clamp(liveLookX * 0.32 + idleHeadYaw + this.dragYawOffset * 0.72, -0.65, 0.65);
     let targetPitch = THREE.MathUtils.clamp(liveLookY * 0.22 + idleHeadPitch + this.dragPitchOffset * 0.62, -0.45, 0.45);
     let targetRoll = idleHeadRoll - liveLookX * 0.032;
-    let bodySway = Math.sin(t * 0.68) * 0.26 + Math.sin(t * 1.21) * 0.08;
-    let bodyBounce = Math.sin(t * 1.36) * 0.035;
+    let bodySway = Math.sin(t * 0.54) * 0.24 + Math.sin(t * 1.11 + 0.4) * 0.07;
+    let bodyBounce = Math.sin(t * 1.18) * 0.028 + deepSigh * 0.04;
+
+    // Autonomous organic arm/shoulder rest flow (subtle continuous natural life!)
+    let targetArmLiftL = Math.sin(t * 0.62 + 0.3) * 0.12 + deepSigh * 0.18;
+    let targetArmLiftR = Math.sin(t * 0.57 + 1.9) * 0.12 + deepSigh * 0.18;
+    let targetArmSwayL = Math.sin(t * 0.49) * 0.16 + bodySway * 0.22;
+    let targetArmSwayR = Math.sin(t * 0.53 + 1.4) * 0.16 + bodySway * 0.22;
+    let targetShoulderLift = breathWave * 0.32 + deepSigh * 0.55;
 
     let smileTarget = pal.smile;
     let blushTarget = pal.blush;
@@ -1606,23 +1707,150 @@ export class HaerinCustom3DEngine {
     // CRITICAL: happyEyes (^ ^ closed smile) stays strictly 0 outside peak Headpat so eyes NEVER droop half-shut!
     let happyEyesTarget = 0;
 
+    // 1b) Autonomous Human Micro-Choreography Director (runs automatically so user NEVER has to trigger poses!)
+    if (!this.activePose && !this.isDragging && !lip.isSpeaking) {
+      if (this.autoMotionKind !== 'none') {
+        this.autoMotionTimer += dt;
+        const aU = Math.min(1, this.autoMotionTimer / this.autoMotionDuration);
+        const aEnv = poseEnvelope(aU, 0.26, 0.30);
+        const side = this.autoMotionSide;
+
+        if (this.autoMotionKind === 'welcome_greet') {
+          // Silky natural first-load greeting: soft bow-nod + gentle hand wave lift + warm welcoming smile
+          const waveSwing = Math.sin(aU * Math.PI * 3.0);
+          targetPitch -= Math.sin(Math.min(1, aU * 1.8) * Math.PI) * 0.14 * aEnv;
+          targetRoll += 0.055 * aEnv;
+          bodySway += 0.24 * aEnv;
+          targetArmLiftR += (0.72 + waveSwing * 0.22) * aEnv;
+          targetArmSwayR += waveSwing * 0.65 * aEnv;
+          targetArmLiftL += 0.16 * aEnv;
+          targetShoulderLift += 0.25 * aEnv;
+          smileTarget = Math.max(smileTarget, 0.78);
+          browUpTarget = Math.max(browUpTarget, 0.24);
+        } else if (this.autoMotionKind === 'posture_shift') {
+          // Relaxed human weight shift with complementary shoulder & arm settle
+          bodySway += side * 0.34 * aEnv;
+          targetRoll -= side * 0.036 * aEnv;
+          targetYaw += side * 0.10 * aEnv;
+          targetArmLiftL += (side < 0 ? 0.34 : -0.10) * aEnv;
+          targetArmLiftR += (side > 0 ? 0.34 : -0.10) * aEnv;
+          targetArmSwayL += side * 0.36 * aEnv;
+          targetArmSwayR += side * 0.36 * aEnv;
+          targetShoulderLift += 0.22 * aEnv;
+        } else if (this.autoMotionKind === 'curious_tilt') {
+          // Signature Haerin soft head tilt + subtle attentive arm poise + gentle smile
+          targetRoll += side * 0.068 * aEnv;
+          targetYaw -= side * 0.12 * aEnv;
+          targetPitch += 0.05 * aEnv;
+          bodySway += side * 0.16 * aEnv;
+          targetArmLiftL += (side > 0 ? 0.30 : 0.12) * aEnv;
+          targetArmLiftR += (side < 0 ? 0.30 : 0.12) * aEnv;
+          targetArmSwayL -= side * 0.22 * aEnv;
+          targetArmSwayR -= side * 0.22 * aEnv;
+          browUpTarget = Math.max(browUpTarget, 0.24 * aEnv);
+          smileTarget = Math.max(smileTarget, 0.62);
+        } else if (this.autoMotionKind === 'gentle_glance') {
+          // Thoughtful natural glance aside, then warm eye contact return
+          const glanceCurve = Math.sin(aU * Math.PI);
+          targetYaw += side * 0.22 * glanceCurve;
+          targetPitch += 0.07 * glanceCurve;
+          targetRoll += side * 0.032 * glanceCurve;
+          targetArmSwayL += side * 0.24 * aEnv;
+          targetArmSwayR += side * 0.24 * aEnv;
+        } else if (this.autoMotionKind === 'warm_settle') {
+          // Calm breathy shoulder lift & gentle exhale settle
+          const breathArc = Math.sin(aU * Math.PI);
+          targetShoulderLift += breathArc * 0.62;
+          bodyBounce += breathArc * 0.09;
+          targetPitch -= (aU > 0.55 ? (aU - 0.55) * 0.14 : 0) * aEnv;
+          targetArmLiftL += breathArc * 0.26;
+          targetArmLiftR += breathArc * 0.26;
+          smileTarget = Math.max(smileTarget, 0.58);
+        } else if (this.autoMotionKind === 'soft_acknowledge') {
+          // Attentive slight lean-in + warm subtle nod + welcoming open arm gesture
+          const nod = Math.sin(aU * Math.PI * 2.0);
+          targetPitch -= Math.max(0, nod) * 0.12 * aEnv;
+          bodyBounce += 0.10 * aEnv;
+          targetArmLiftL += 0.28 * aEnv;
+          targetArmLiftR += 0.36 * aEnv;
+          targetArmSwayL -= 0.26 * aEnv;
+          targetArmSwayR += 0.26 * aEnv;
+          smileTarget = Math.max(smileTarget, 0.70);
+          browUpTarget = Math.max(browUpTarget, 0.22);
+        }
+
+        if (aU >= 1) {
+          this.autoMotionKind = 'none';
+          this.autoMotionTimer = 0;
+          this.autoMotionCooldown = 3.6 + Math.random() * 4.4;
+        }
+      } else {
+        this.autoMotionCooldown -= dt;
+        if (this.autoMotionCooldown <= 0) {
+          const pool: Array<'posture_shift' | 'curious_tilt' | 'gentle_glance' | 'warm_settle' | 'soft_acknowledge'> = [
+            'posture_shift',
+            'curious_tilt',
+            'gentle_glance',
+            'warm_settle',
+            'soft_acknowledge',
+          ];
+          this.autoMotionKind = pool[Math.floor(Math.random() * pool.length)];
+          this.autoMotionSide = Math.random() < 0.5 ? -1 : 1;
+          this.autoMotionTimer = 0;
+          this.autoMotionDuration = 3.2 + Math.random() * 2.2;
+        }
+      }
+    }
+
+    // Attentive Listening Presence while user speaks into Mic
+    if (this.isListening && !lip.isSpeaking) {
+      this.listenNodTimer -= dt;
+      if (this.listenNodTimer <= 0) {
+        this.microGesture = 'nod';
+        this.microGestureTimer = 0;
+        this.microGestureDuration = 1.15;
+        this.listenNodTimer = 2.4 + Math.random() * 1.4;
+      }
+      targetPitch -= 0.04;
+      targetRoll += Math.sin(t * 1.1) * 0.035;
+      bodyBounce += 0.08;
+      targetArmLiftL += 0.20;
+      targetArmLiftR += 0.24;
+      targetShoulderLift += 0.18;
+      browUpTarget = Math.max(browUpTarget, 0.22);
+      smileTarget = Math.max(smileTarget, 0.56);
+    }
+
     if (this.isThinking) {
       targetRoll -= 0.065;
-      targetPitch += 0.20;
-      targetYaw += 0.26;
+      targetPitch += 0.18;
+      targetYaw += 0.22;
+      targetArmLiftR += 0.44;
+      targetArmSwayR -= 0.28;
+      targetShoulderLift += 0.24;
     } else if (this.activeEmotion === 'skeptical') {
-      targetRoll += 0.075;
-      targetYaw -= 0.18;
+      targetRoll += 0.068;
+      targetYaw -= 0.16;
+      targetArmLiftL += 0.26;
+      targetArmSwayL -= 0.22;
     } else if (this.activeEmotion === 'concerned') {
-      targetRoll -= 0.055;
-      targetPitch -= 0.10;
-      bodyBounce -= 0.04;
+      targetRoll -= 0.052;
+      targetPitch -= 0.08;
+      bodyBounce -= 0.03;
+      targetArmLiftL += 0.22;
+      targetArmLiftR += 0.22;
+      targetShoulderLift += 0.28;
     } else if (this.activeEmotion === 'surprised') {
-      targetPitch += 0.12;
-      bodyBounce += 0.14;
+      targetPitch += 0.10;
+      bodyBounce += 0.12;
+      targetArmLiftL += 0.48;
+      targetArmLiftR += 0.48;
+      targetShoulderLift += 0.42;
     } else if (this.activeEmotion === 'happy') {
-      targetRoll += Math.sin(t * 2.2) * 0.035;
-      bodyBounce += Math.abs(Math.sin(t * 2.2)) * 0.08;
+      targetRoll += Math.sin(t * 2.0) * 0.032;
+      bodyBounce += Math.abs(Math.sin(t * 2.0)) * 0.07;
+      targetArmLiftL += 0.24 + Math.sin(t * 2.0) * 0.12;
+      targetArmLiftR += 0.24 + Math.cos(t * 2.0) * 0.12;
     }
 
     let targetPoseCamX = 0;
@@ -1642,6 +1870,9 @@ export class HaerinCustom3DEngine {
         targetPitch -= 0.13 * env;
         bodySway += swayPhase * 0.26 * env;
         bodyBounce += (0.08 + Math.sin(localT * 2.9) * 0.06) * env;
+        targetArmLiftL += (0.34 + swayPhase * 0.12) * env;
+        targetArmLiftR += (0.34 - swayPhase * 0.12) * env;
+        targetShoulderLift += 0.36 * env;
         happyEyesTarget = pU > 0.10 && pU < 0.84 ? 1.0 : 0.0;
         smileTarget = 0.94;
         blushTarget = 0.60 * env;
@@ -1650,25 +1881,33 @@ export class HaerinCustom3DEngine {
         browUpTarget = 0.22;
         autoMouthOpen = 0.0;
       } else if (this.activePose === 'greeting') {
-        // Graceful welcoming nod-bow -> rising warm eye-contact sway & beaming smile!
+        // Graceful welcoming nod-bow -> rising warm eye-contact sway & soft hand wave!
         const bowCurve = Math.sin(Math.min(1, pU * 2.1) * Math.PI);
-        targetPitch -= bowCurve * 0.22 * env;
+        const waveSwing = Math.sin(pU * Math.PI * 4.0);
+        targetPitch -= bowCurve * 0.20 * env;
         targetRoll += (0.055 * Math.sin(pU * Math.PI * 2.0)) * env;
         targetYaw += Math.sin(pU * Math.PI * 2.0) * 0.14 * env;
-        bodySway += Math.sin(pU * Math.PI * 2.0) * 0.42 * env;
-        bodyBounce += (0.14 - bowCurve * 0.12) * env;
+        bodySway += Math.sin(pU * Math.PI * 2.0) * 0.36 * env;
+        bodyBounce += (0.12 - bowCurve * 0.10) * env;
+        targetArmLiftR += (0.78 + waveSwing * 0.18) * env;
+        targetArmSwayR += waveSwing * 0.72 * env;
+        targetArmLiftL += 0.20 * env;
         smileTarget = 0.90;
         eyeOpenTarget = 0.34;
         browUpTarget = 0.34;
         blushTarget = Math.max(blushTarget, 0.22 * env);
         autoMouthOpen = 0.0;
       } else if (this.activePose === 'peace') {
-        // Joyful buoyant double-hop rhythm + playful tilt + bright happy glow!
+        // Joyful buoyant double-hop rhythm + playful tilt + bright happy arm lift!
         const hop = Math.pow(Math.sin(pU * Math.PI * 2.0), 2);
         targetRoll += (-0.075 + Math.sin(pU * Math.PI * 2.0) * 0.05) * env;
         targetPitch += hop * 0.09 * env;
-        bodySway += Math.sin(pU * Math.PI * 2.0) * 0.34 * env;
-        bodyBounce += hop * 0.36 * env;
+        bodySway += Math.sin(pU * Math.PI * 2.0) * 0.30 * env;
+        bodyBounce += hop * 0.30 * env;
+        targetArmLiftL += (0.58 + hop * 0.24) * env;
+        targetArmLiftR += (0.58 + hop * 0.24) * env;
+        targetArmSwayL -= 0.34 * env;
+        targetArmSwayR += 0.34 * env;
         smileTarget = 0.96;
         eyeOpenTarget = 0.38;
         browUpTarget = 0.38;
@@ -1722,36 +1961,81 @@ export class HaerinCustom3DEngine {
       }
     }
 
-    if (lip.isSpeaking) {
-      const vocalEnergy = Math.min(1, lip.openness * 1.45);
-      targetPitch += Math.sin(t * 5.2) * (0.07 + vocalEnergy * 0.10);
-      targetYaw += Math.sin(t * 2.6) * 0.09;
-      targetRoll += Math.sin(t * 3.0) * 0.032;
-      bodySway += Math.sin(t * 2.2) * 0.12;
-      eyeOpenTarget = Math.max(eyeOpenTarget, 0.26 + vocalEnergy * 0.15);
+    // Speech-Driven Conversational Hand, Arm, Shoulder & Head Choreography (100% Automatic!)
+    const rawSpeechEnergy = lip.isSpeaking ? Math.min(1, 0.28 + lip.openness * 1.25) : 0;
+    this.smoothSpeechEnergy = THREE.MathUtils.lerp(
+      this.smoothSpeechEnergy,
+      rawSpeechEnergy,
+      1 - Math.exp(-(lip.isSpeaking ? 9.5 : 3.4) * dt),
+    );
+    if (this.smoothSpeechEnergy > 0.04) {
+      const se = this.smoothSpeechEnergy;
+      this.speechGesturePhase += dt * (2.2 + se * 1.9);
+      this.speechSideTimer -= dt;
+      if (this.speechSideTimer <= 0) {
+        this.speechDominantSide *= -1;
+        this.speechSideTimer = 2.2 + Math.random() * 2.2;
+      }
+      const domL = this.speechDominantSide < 0 ? 1.0 : 0.45;
+      const domR = this.speechDominantSide > 0 ? 1.0 : 0.45;
+      const gestureBeat = Math.sin(this.speechGesturePhase);
+      const gestureArc = Math.sin(this.speechGesturePhase * 0.63 + 0.7);
+
+      // Conversational open-hand/arm emphasis + natural phrasing sway
+      targetArmLiftL += (0.28 + Math.max(0, gestureBeat) * 0.56) * domL * se;
+      targetArmLiftR += (0.28 + Math.max(0, -gestureBeat * 0.7 + gestureArc * 0.6) * 0.56) * domR * se;
+      targetArmSwayL += (-0.32 * se + gestureArc * 0.44 * se) * domL;
+      targetArmSwayR += (0.32 * se + gestureArc * 0.44 * se) * domR;
+      targetShoulderLift += (0.22 + Math.abs(gestureBeat) * 0.24) * se;
+
+      // Expressive vocal cadence head/body movement
+      targetPitch += Math.sin(t * 4.4) * (0.055 + se * 0.085);
+      targetYaw += Math.sin(t * 2.1) * 0.085 * se;
+      targetRoll += Math.sin(t * 2.5) * 0.036 * se;
+      bodySway += Math.sin(t * 1.85) * 0.16 * se;
+      bodyBounce += Math.max(0, Math.sin(t * 3.8)) * 0.06 * se;
+      eyeOpenTarget = Math.max(eyeOpenTarget, 0.25 + se * 0.14);
     }
 
     if (this.microGesture !== 'idle') {
       this.microGestureTimer += dt;
       const gU = Math.min(1, this.microGestureTimer / this.microGestureDuration);
       const env = poseEnvelope(gU, 0.20, 0.25);
-      if (this.microGesture === 'nod') targetPitch -= Math.sin(gU * Math.PI * 3.0) * 0.38 * env;
-      else if (this.microGesture === 'shake_head') targetYaw += Math.sin(gU * Math.PI * 4.0) * 0.42 * env;
-      else if (this.microGesture === 'tilt') targetRoll += 0.095 * env;
-      else if (this.microGesture === 'lean_in') bodyBounce += 0.22 * env;
+      if (this.microGesture === 'nod') {
+        targetPitch -= Math.sin(gU * Math.PI * 3.0) * 0.34 * env;
+        targetArmLiftL += 0.22 * env;
+        targetArmLiftR += 0.22 * env;
+      } else if (this.microGesture === 'shake_head') {
+        targetYaw += Math.sin(gU * Math.PI * 4.0) * 0.38 * env;
+        targetArmLiftR += 0.42 * env;
+        targetArmSwayR += Math.sin(gU * Math.PI * 4.0) * 0.38 * env;
+      } else if (this.microGesture === 'tilt') {
+        targetRoll += 0.088 * env;
+        targetArmLiftL += 0.24 * env;
+      } else if (this.microGesture === 'lean_in') {
+        bodyBounce += 0.20 * env;
+        targetArmLiftL += 0.28 * env;
+        targetArmLiftR += 0.28 * env;
+      }
       if (gU >= 1) this.microGesture = 'idle';
     }
 
-    // Velvety exponential damping on ALL body & head channels (ZERO abrupt starts/stops!)
+    // Velvety exponential damping on ALL body, arm & head channels (ZERO abrupt starts/stops!)
     const prevYaw = this.smoothYaw;
     const prevPitch = this.smoothPitch;
-    const headA = 1 - Math.exp(-6.5 * dt);
-    const bodyA = 1 - Math.exp(-5.8 * dt);
+    const headA = 1 - Math.exp(-6.2 * dt);
+    const bodyA = 1 - Math.exp(-5.4 * dt);
+    const armA = 1 - Math.exp(-4.8 * dt);
     this.smoothYaw = THREE.MathUtils.lerp(this.smoothYaw, targetYaw, headA);
     this.smoothPitch = THREE.MathUtils.lerp(this.smoothPitch, targetPitch, headA);
     this.smoothRoll = THREE.MathUtils.lerp(this.smoothRoll, targetRoll, headA);
     this.smoothBodySway = THREE.MathUtils.lerp(this.smoothBodySway, bodySway, bodyA);
     this.smoothBodyBounce = THREE.MathUtils.lerp(this.smoothBodyBounce, bodyBounce, bodyA);
+    this.smoothArmLiftL = THREE.MathUtils.lerp(this.smoothArmLiftL, THREE.MathUtils.clamp(targetArmLiftL, -0.6, 1.0), armA);
+    this.smoothArmLiftR = THREE.MathUtils.lerp(this.smoothArmLiftR, THREE.MathUtils.clamp(targetArmLiftR, -0.6, 1.0), armA);
+    this.smoothArmSwayL = THREE.MathUtils.lerp(this.smoothArmSwayL, THREE.MathUtils.clamp(targetArmSwayL, -1.0, 1.0), armA);
+    this.smoothArmSwayR = THREE.MathUtils.lerp(this.smoothArmSwayR, THREE.MathUtils.clamp(targetArmSwayR, -1.0, 1.0), armA);
+    this.smoothShoulderLift = THREE.MathUtils.lerp(this.smoothShoulderLift, THREE.MathUtils.clamp(targetShoulderLift, -0.6, 1.0), armA);
     this.poseCamX = THREE.MathUtils.lerp(this.poseCamX, targetPoseCamX, bodyA);
     this.poseCamY = THREE.MathUtils.lerp(this.poseCamY, targetPoseCamY, bodyA);
 
@@ -1940,7 +2224,7 @@ export class HaerinCustom3DEngine {
     this.charGroup.rotation.x = -this.smoothPitch * 0.06;
 
     u.uTime.value = t;
-    u.uBreath.value = Math.sin(t * 1.85);
+    u.uBreath.value = breathWave;
     u.uHeadYaw.value = this.smoothYaw;
     u.uHeadPitch.value = this.smoothPitch;
     u.uHeadRoll.value = this.smoothRoll;
@@ -1948,6 +2232,11 @@ export class HaerinCustom3DEngine {
     u.uBodyBounce.value = this.smoothBodyBounce;
     u.uHairSwingX.value = this.hairSwingPos;
     u.uHairBounceY.value = this.hairBouncePos;
+    u.uArmLiftL.value = this.smoothArmLiftL;
+    u.uArmLiftR.value = this.smoothArmLiftR;
+    u.uArmSwayL.value = this.smoothArmSwayL;
+    u.uArmSwayR.value = this.smoothArmSwayR;
+    u.uShoulderLift.value = this.smoothShoulderLift;
     (u.uGaze.value as THREE.Vector2).set(this.smoothGazeX, this.smoothGazeY);
     u.uBlinkL.value = this.smoothBlinkL;
     u.uBlinkR.value = this.smoothBlinkR;
