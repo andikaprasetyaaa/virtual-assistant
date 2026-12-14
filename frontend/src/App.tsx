@@ -4,6 +4,7 @@ import type {
   HaerinStyleId,
   HaerinStyleMeta,
   InteractivePoseId,
+  StudioLightMode,
 } from './avatar/HaerinCustom3DEngine';
 import { AvatarStage } from './components/AvatarStage';
 import { CallControls } from './components/CallControls';
@@ -31,6 +32,7 @@ import type {
 } from './types/assistant';
 
 const CAMERA_CYCLE: CameraPreset[] = ['portrait', 'closeup', 'orbit'];
+const LIGHT_CYCLE: StudioLightMode[] = ['studio', 'daylight', 'sunset'];
 const EMOTION_CYCLE: AvatarEmotion[] = [
   'warm',
   'happy',
@@ -69,6 +71,11 @@ export const App: React.FC = () => {
     if (c === 'portrait' || c === 'closeup' || c === 'orbit') return c;
     return 'portrait';
   }, [urlParams]);
+  const initialLight = useMemo<StudioLightMode>(() => {
+    const l = urlParams.get('light');
+    if (l === 'studio' || l === 'daylight' || l === 'sunset') return l;
+    return 'studio';
+  }, [urlParams]);
 
   const [isConnected, setIsConnected] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
@@ -80,6 +87,7 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initialCam);
   const [activeStyleId, setActiveStyleId] = useState<HaerinStyleId>(initialStyle);
+  const [lightMode, setLightMode] = useState<StudioLightMode>(initialLight);
 
   const [emotion, setEmotion] = useState<AvatarEmotion>('warm');
   const [animationSignal, setAnimationSignal] = useState<{
@@ -439,12 +447,16 @@ export const App: React.FC = () => {
     setEmotion(EMOTION_CYCLE[(idx + 1) % EMOTION_CYCLE.length]);
   };
 
+  const handleCycleLightMode = () => {
+    const idx = LIGHT_CYCLE.indexOf(lightMode);
+    setLightMode(LIGHT_CYCLE[(idx + 1) % LIGHT_CYCLE.length]);
+  };
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#1e2230] text-slate-100">
       {/* Main Haerin Studio Video-Call Viewport */}
       <main className="relative flex-1 h-full min-w-0">
         <AvatarStage
-          assistantName={health?.assistant_name ?? 'Rin'}
           emotion={emotion}
           animationSignal={animationSignal}
           isThinking={isThinking}
@@ -453,18 +465,15 @@ export const App: React.FC = () => {
           autoplayBlocked={autoplayBlocked}
           cameraPreset={cameraPreset}
           activeStyleId={activeStyleId}
+          lightMode={lightMode}
           subtitle={subtitle}
           interimSpeech={interimSpeech}
-          engineLabel={
-            health
-              ? `VoxCPM2 48kHz Natural Indo (MLX) · ADK + LangGraph`
-              : 'Connecting to RIN Studio…'
-          }
           sampleLipSync={sampleLipSync}
           sceneRef={sceneRef}
           onStyleInfo={handleStyleInfo}
           onSelectStyle={handleSelectStyle}
           onSelectCameraPreset={setCameraPreset}
+          onCycleLightMode={handleCycleLightMode}
           onPlayPose={handlePlayPose}
           onUploadGlb={handleUploadGlb}
           onUnlockAudio={() => audioEngine.unlock()}
