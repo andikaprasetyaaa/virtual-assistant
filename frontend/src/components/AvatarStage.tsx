@@ -1,5 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, Orbit, Sparkles, Sun, Volume2, VolumeX } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  Loader2,
+  MessageSquareText,
+  Orbit,
+  Sparkles,
+  Sun,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import {
   HaerinCustom3DEngine,
   HAERIN_STYLES,
@@ -91,9 +101,87 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
 
   const [loading, setLoading] = useState(true);
   const [activePose, setActivePose] = useState<InteractivePoseId | null>(null);
+  const [poseDockOpen, setPoseDockOpen] = useState(true);
+  const [showHint, setShowHint] = useState(true);
+
+  // Two-phase animated Reaction Toast (silky rise-in & float-out!)
   const [interactionToast, setInteractionToast] = useState('');
-  const [dragOver, setDragOver] = useState(false);
+  const [toastClosing, setToastClosing] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
+  const toastUnmountRef = useRef<number | null>(null);
+
+  // Two-phase animated Auto-Hide Live Subtitle (hides smoothly after Rin stops speaking!)
+  const [captionVisible, setCaptionVisible] = useState(false);
+  const [captionClosing, setCaptionClosing] = useState(false);
+  const captionTimerRef = useRef<number | null>(null);
+  const captionUnmountRef = useRef<number | null>(null);
+  const lastSubtitleRef = useRef('');
+
+  const [dragOver, setDragOver] = useState(false);
+
+  const dismissReactionToast = useCallback(() => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    if (toastUnmountRef.current) window.clearTimeout(toastUnmountRef.current);
+    setToastClosing(true);
+    toastUnmountRef.current = window.setTimeout(() => {
+      setInteractionToast('');
+      setToastClosing(false);
+    }, 280);
+  }, []);
+
+  const hideCaptionSmoothly = useCallback(() => {
+    if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
+    if (captionUnmountRef.current) window.clearTimeout(captionUnmountRef.current);
+    setCaptionClosing(true);
+    captionUnmountRef.current = window.setTimeout(() => {
+      setCaptionVisible(false);
+      setCaptionClosing(false);
+    }, 280);
+  }, []);
+
+  // Auto-fade subtle top-right helper hint after 7s so stage stays ultra-clean
+  useEffect(() => {
+    const id = window.setTimeout(() => setShowHint(false), 7000);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  // Smoothly reveal new subtitle & auto-hide gracefully after Rin finishes speaking
+  useEffect(() => {
+    if (subtitle && subtitle !== lastSubtitleRef.current) {
+      lastSubtitleRef.current = subtitle;
+      if (captionUnmountRef.current) window.clearTimeout(captionUnmountRef.current);
+      setCaptionClosing(false);
+      setCaptionVisible(true);
+    } else if (!subtitle) {
+      lastSubtitleRef.current = '';
+      setCaptionVisible(false);
+      setCaptionClosing(false);
+    }
+  }, [subtitle]);
+
+  // Re-show caption smoothly whenever Rin starts speaking again (even if same text)
+  useEffect(() => {
+    if (isSpeaking && subtitle) {
+      if (captionUnmountRef.current) window.clearTimeout(captionUnmountRef.current);
+      setCaptionClosing(false);
+      setCaptionVisible(true);
+    }
+  }, [isSpeaking, subtitle]);
+
+  useEffect(() => {
+    if (captionTimerRef.current) {
+      window.clearTimeout(captionTimerRef.current);
+      captionTimerRef.current = null;
+    }
+    if (captionVisible && !captionClosing && !isSpeaking && subtitle) {
+      captionTimerRef.current = window.setTimeout(() => {
+        hideCaptionSmoothly();
+      }, 4200);
+    }
+    return () => {
+      if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
+    };
+  }, [captionVisible, captionClosing, isSpeaking, subtitle, hideCaptionSmoothly]);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -106,9 +194,13 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
         onLoadingChange: (isLoading) => setLoading(isLoading),
         onActivePoseChange: (pose) => setActivePose(pose),
         onInteractionToast: (msg) => {
-          setInteractionToast(msg);
           if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-          toastTimerRef.current = window.setTimeout(() => setInteractionToast(''), 2800);
+          if (toastUnmountRef.current) window.clearTimeout(toastUnmountRef.current);
+          setToastClosing(false);
+          setInteractionToast(msg);
+          toastTimerRef.current = window.setTimeout(() => {
+            dismissReactionToast();
+          }, 2500);
         },
       },
       activeStyleId,
@@ -118,10 +210,13 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
     sceneRef.current = engine;
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (toastUnmountRef.current) window.clearTimeout(toastUnmountRef.current);
+      if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
+      if (captionUnmountRef.current) window.clearTimeout(captionUnmountRef.current);
       engine.dispose();
       sceneRef.current = null;
     };
-  }, [sceneRef]);
+  }, [sceneRef, dismissReactionToast]);
 
   useEffect(() => {
     sceneRef.current?.setLightMode(lightMode);
@@ -272,7 +367,11 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             ))}
           </div>
 
-          <span className="pointer-events-none pr-1 text-[10px] text-slate-400/85">
+          <span
+            className={`pointer-events-none pr-1 text-[10px] text-slate-300/85 transition-all duration-700 ${
+              showHint ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-1'
+            }`}
+          >
             Klik kepala (headpat) · Klik badan (pose) · Geser 2.5D parallax
           </span>
 
@@ -280,7 +379,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             <button
               type="button"
               onClick={onUnlockAudio}
-              className="flex items-center gap-1.5 rounded-xl border border-amber-400/60 bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-100 hover:bg-amber-500/40 backdrop-blur-xl animate-pulse cursor-pointer"
+              className="rin-anim-pill-pop flex items-center gap-1.5 rounded-xl border border-amber-400/60 bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-100 hover:bg-amber-500/40 backdrop-blur-xl animate-pulse cursor-pointer focus:outline-none"
             >
               <VolumeX className="h-3.5 w-3.5" />
               <span>Browser menahan suara — Klik untuk Aktifkan Suara Rin</span>
@@ -289,54 +388,122 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
         </div>
       </div>
 
-      {/* Left Interactive Anime Motion & Reaction Dock */}
-      <div className="pointer-events-auto absolute left-4 top-1/2 -translate-y-1/2 hidden sm:flex flex-col gap-1 rounded-2xl border border-white/10 bg-slate-950/60 p-1.5 backdrop-blur-xl shadow-xl">
-        {INTERACTIVE_POSES.map((pose) => {
-          const isActive = activePose === pose.id;
-          return (
+      {/* Left Collapsible Interactive Pose Dock (smooth animated hide/show!) */}
+      <div className="pointer-events-auto absolute left-4 top-1/2 -translate-y-1/2 hidden sm:flex items-center">
+        <div
+          className={`flex flex-col gap-1 rounded-2xl border border-white/12 bg-slate-950/62 p-1.5 backdrop-blur-2xl shadow-xl transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            poseDockOpen
+              ? 'opacity-100 translate-x-0 scale-100'
+              : 'pointer-events-none -translate-x-8 scale-95 opacity-0 w-0 overflow-hidden p-0 border-0'
+          }`}
+        >
+          <div className="flex items-center justify-between px-1.5 pb-0.5 pt-0.5">
+            <span className="text-[10px] font-semibold tracking-wider uppercase text-slate-400">
+              Pose
+            </span>
             <button
-              key={pose.id}
               type="button"
-              onClick={() => onPlayPose(pose.id)}
-              className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70 ${
-                isActive
-                  ? 'bg-violet-600/85 text-white shadow-md shadow-violet-500/25'
-                  : 'text-slate-200 hover:bg-white/10 hover:text-white'
-              }`}
-              title={`Animasi interaktif: ${pose.label}`}
+              onClick={() => setPoseDockOpen(false)}
+              title="Sembunyikan panel pose"
+              className="rounded-lg p-0.5 text-slate-400 transition hover:bg-white/10 hover:text-white cursor-pointer focus:outline-none"
             >
-              <span>{pose.emoji}</span>
-              <span>{pose.label}</span>
+              <ChevronLeft className="h-3.5 w-3.5" />
             </button>
-          );
-        })}
+          </div>
+          {INTERACTIVE_POSES.map((pose) => {
+            const isActive = activePose === pose.id;
+            return (
+              <button
+                key={pose.id}
+                type="button"
+                onClick={() => onPlayPose(pose.id)}
+                className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70 ${
+                  isActive
+                    ? 'bg-violet-600/90 text-white shadow-md shadow-violet-500/30 scale-[1.02]'
+                    : 'text-slate-200 hover:bg-white/10 hover:text-white hover:translate-x-0.5'
+                }`}
+                title={`Animasi interaktif: ${pose.label}`}
+              >
+                <span>{pose.emoji}</span>
+                <span>{pose.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {!poseDockOpen && (
+          <button
+            type="button"
+            onClick={() => setPoseDockOpen(true)}
+            title="Tampilkan panel pose interaktif"
+            className="rin-anim-pill-pop flex items-center gap-1.5 rounded-full border border-white/15 bg-slate-950/65 px-3 py-2 text-xs font-medium text-violet-100 shadow-xl backdrop-blur-xl transition hover:scale-105 hover:border-violet-400/50 hover:bg-slate-900/80 cursor-pointer focus:outline-none"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-violet-300" />
+            <span>Pose</span>
+          </button>
+        )}
       </div>
 
-      {/* Floating 3D Touch / Pose Reaction Toast (cleanly above bottom bar — never blocks Haerin's head/beanie!) */}
+      {/* Animated Floating Reaction Toast (silky rise-in & fade-out, click to hide anytime!) */}
       {interactionToast && (
         <div className="pointer-events-none absolute bottom-24 left-1/2 -translate-x-1/2 z-20">
-          <div className="rounded-full border border-pink-400/40 bg-slate-950/85 px-4 py-1.5 text-xs font-medium text-pink-100 shadow-2xl backdrop-blur-xl">
-            {interactionToast}
-          </div>
+          <button
+            type="button"
+            onClick={dismissReactionToast}
+            title="Klik untuk menyembunyikan"
+            className={`pointer-events-auto flex items-center gap-2 rounded-full border border-pink-300/40 bg-slate-950/82 px-4 py-1.5 text-xs font-medium text-pink-100 shadow-2xl shadow-pink-950/30 backdrop-blur-2xl cursor-pointer transition hover:bg-slate-900/90 focus:outline-none ${
+              toastClosing ? 'rin-anim-caption-out' : 'rin-anim-caption-in'
+            }`}
+          >
+            <span>{interactionToast}</span>
+          </button>
         </div>
       )}
 
-      {/* Live Closed Captions / Interim Speech Overlay */}
-      {(subtitle || interimSpeech) && (
-        <div className="pointer-events-none absolute bottom-[5.25rem] left-1/2 w-[min(88%,560px)] -translate-x-1/2 px-3">
+      {/* Animated Auto-Hide Closed Captions & Interim Mic Speech */}
+      {(interimSpeech || (captionVisible && subtitle)) && (
+        <div className="pointer-events-none absolute bottom-[5.25rem] left-1/2 w-[min(88%,560px)] -translate-x-1/2 px-3 z-20">
           {interimSpeech && (
             <div className="mb-1.5 flex justify-center">
-              <div className="rounded-full border border-emerald-400/30 bg-emerald-950/75 px-3.5 py-1 text-xs text-emerald-200 backdrop-blur-lg">
+              <div className="rin-anim-caption-in rounded-full border border-emerald-400/35 bg-emerald-950/80 px-3.5 py-1 text-xs text-emerald-200 shadow-lg backdrop-blur-xl">
                 🎤 {interimSpeech}
               </div>
             </div>
           )}
-          {subtitle && (
-            <div className="rounded-2xl border border-white/12 bg-slate-950/76 px-4 py-2 text-center text-xs leading-relaxed text-slate-100 shadow-2xl backdrop-blur-xl">
-              {subtitle.length > 260 ? `${subtitle.slice(0, 260)}…` : subtitle}
+          {captionVisible && subtitle && (
+            <div
+              className={`pointer-events-auto relative rounded-2xl border border-white/15 bg-slate-950/76 pl-4 pr-9 py-2.5 text-center text-xs leading-relaxed text-slate-100 shadow-2xl backdrop-blur-2xl ${
+                captionClosing ? 'rin-anim-caption-out' : 'rin-anim-caption-in'
+              }`}
+            >
+              <span>{subtitle.length > 260 ? `${subtitle.slice(0, 260)}…` : subtitle}</span>
+              <button
+                type="button"
+                onClick={hideCaptionSmoothly}
+                title="Sembunyikan teks"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 transition hover:bg-white/10 hover:text-white cursor-pointer focus:outline-none"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           )}
         </div>
+      )}
+
+      {/* Subtle Floating Toggle to Re-Show Last Caption When Auto-Hidden */}
+      {subtitle && !captionVisible && !interactionToast && (
+        <button
+          type="button"
+          onClick={() => {
+            setCaptionClosing(false);
+            setCaptionVisible(true);
+          }}
+          title="Tampilkan kembali teks terakhir Rin"
+          className="rin-anim-pill-pop pointer-events-auto absolute bottom-20 right-4 z-20 flex items-center gap-1.5 rounded-full border border-white/15 bg-slate-950/65 px-3 py-1.5 text-[11px] font-medium text-slate-200 opacity-75 shadow-lg backdrop-blur-xl transition hover:opacity-100 hover:scale-105 hover:border-violet-400/45 cursor-pointer focus:outline-none"
+        >
+          <MessageSquareText className="h-3.5 w-3.5 text-violet-300" />
+          <span>Teks</span>
+        </button>
       )}
     </div>
   );

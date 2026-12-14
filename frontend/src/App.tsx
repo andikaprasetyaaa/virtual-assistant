@@ -108,7 +108,22 @@ export const App: React.FC = () => {
   const [docs, setDocs] = useState<KnowledgeDoc[]>([]);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
-  const [alerts, setAlerts] = useState<ProactiveAlert[]>([]);
+  const [alerts, setAlerts] = useState<ProactiveAlert[]>(() => {
+    if (urlParams.get('demo_ui') === 'notif') {
+      return [
+        {
+          id: 'demo-alert-1',
+          title: 'Deadline & Breakdown Check',
+          message: 'Tugas API auth kamu sisa 2 jam lagi — mau aku pecah jadi 3 langkah fokus sekarang?',
+          kind: 'breakdown_nudge',
+          emotion: 'concerned',
+          ticket_id: 'demo-ticket',
+          reminder_id: 'demo-rem',
+        },
+      ];
+    }
+    return [];
+  });
 
   const sampleLipSync = useCallback(() => audioEngine.sampleLipSync(), [audioEngine]);
 
