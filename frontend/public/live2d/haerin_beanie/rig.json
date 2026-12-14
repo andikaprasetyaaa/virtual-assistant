@@ -1,0 +1,49 @@
+{
+  "id": "haerin_beanie",
+  "name": "Haerin Pink Beanie",
+  "subtitle": "Genshin Live2D \u00b7 Pink Beanie \u00b7 Chestnut Twin-Tails \u00b7 Flower Choker",
+  "accent": "#f472b6",
+  "characterUrl": "/live2d/haerin_beanie/character.png?v=l2d1",
+  "depthUrl": "/live2d/haerin_beanie/depth.png?v=l2d1",
+  "thumbUrl": "/live2d/haerin_beanie/thumb.jpg?v=l2d1",
+  "rig": {
+    "width": 960,
+    "height": 1280,
+    "aspect": 0.75,
+    "fullBody": true,
+    "faceCx": 0.5,
+    "faceW": 0.16458,
+    "headTopV": 0.09375,
+    "eyeL": {
+      "u": 0.45,
+      "v": 0.25078,
+      "rx": 0.02386,
+      "ry": 0.01086
+    },
+    "eyeR": {
+      "u": 0.55,
+      "v": 0.25078,
+      "rx": 0.02386,
+      "ry": 0.01086
+    },
+    "mouth": {
+      "u": 0.5,
+      "v": 0.31406,
+      "rx": 0.02222,
+      "ry": 0.00802
+    },
+    "chinV": 0.34219,
+    "neckV": 0.36172,
+    "shoulderV": 0.40156,
+    "skinRGB": [
+      0.9765,
+      0.8588,
+      0.8078
+    ],
+    "lipRGB": [
+      0.898,
+      0.4902,
+      0.4902
+    ]
+  }
+}

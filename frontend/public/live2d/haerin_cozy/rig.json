@@ -1,0 +1,49 @@
+{
+  "id": "haerin_cozy",
+  "name": "Haerin Cozy Knit",
+  "subtitle": "Genshin Live2D \u00b7 Curtain Bangs \u00b7 Crescent Pendant \u00b7 Cable Cardigan",
+  "accent": "#fbbf24",
+  "characterUrl": "/live2d/haerin_cozy/character.png?v=l2d1",
+  "depthUrl": "/live2d/haerin_cozy/depth.png?v=l2d1",
+  "thumbUrl": "/live2d/haerin_cozy/thumb.jpg?v=l2d1",
+  "rig": {
+    "width": 1280,
+    "height": 1280,
+    "aspect": 1.0,
+    "fullBody": false,
+    "faceCx": 0.50078,
+    "faceW": 0.26172,
+    "headTopV": 0.09531,
+    "eyeL": {
+      "u": 0.4375,
+      "v": 0.36094,
+      "rx": 0.03795,
+      "ry": 0.02303
+    },
+    "eyeR": {
+      "u": 0.56406,
+      "v": 0.36094,
+      "rx": 0.03795,
+      "ry": 0.02303
+    },
+    "mouth": {
+      "u": 0.50078,
+      "v": 0.49922,
+      "rx": 0.03533,
+      "ry": 0.01701
+    },
+    "chinV": 0.55937,
+    "neckV": 0.60156,
+    "shoulderV": 0.68516,
+    "skinRGB": [
+      0.9059,
+      0.7843,
+      0.7333
+    ],
+    "lipRGB": [
+      0.8314,
+      0.4196,
+      0.3922
+    ]
+  }
+}

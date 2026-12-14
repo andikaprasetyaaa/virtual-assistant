@@ -1,0 +1,49 @@
+{
+  "id": "haerin_chic",
+  "name": "Haerin Parted Chic",
+  "subtitle": "Genshin Live2D \u00b7 Center-Parted Black Hair \u00b7 Cream Tweed Cardigan",
+  "accent": "#38bdf8",
+  "characterUrl": "/live2d/haerin_chic/character.png?v=l2d1",
+  "depthUrl": "/live2d/haerin_chic/depth.png?v=l2d1",
+  "thumbUrl": "/live2d/haerin_chic/thumb.jpg?v=l2d1",
+  "rig": {
+    "width": 1280,
+    "height": 1280,
+    "aspect": 1.0,
+    "fullBody": false,
+    "faceCx": 0.50078,
+    "faceW": 0.26328,
+    "headTopV": 0.09531,
+    "eyeL": {
+      "u": 0.42891,
+      "v": 0.36094,
+      "rx": 0.03818,
+      "ry": 0.02317
+    },
+    "eyeR": {
+      "u": 0.57266,
+      "v": 0.36094,
+      "rx": 0.03818,
+      "ry": 0.02317
+    },
+    "mouth": {
+      "u": 0.50078,
+      "v": 0.49922,
+      "rx": 0.03554,
+      "ry": 0.01711
+    },
+    "chinV": 0.56016,
+    "neckV": 0.60234,
+    "shoulderV": 0.68672,
+    "skinRGB": [
+      0.9137,
+      0.7922,
+      0.7373
+    ],
+    "lipRGB": [
+      0.8353,
+      0.3922,
+      0.3725
+    ]
+  }
+}

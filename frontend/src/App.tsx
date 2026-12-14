@@ -1,0 +1,552 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  HaerinCustom3DEngine,
+  HaerinStyleId,
+  HaerinStyleMeta,
+  InteractivePoseId,
+} from './avatar/HaerinCustom3DEngine';
+import { AvatarStage } from './components/AvatarStage';
+import { CallControls } from './components/CallControls';
+import { CockpitDrawer } from './components/CockpitDrawer';
+import { ProactiveToastStack } from './components/ProactiveToastStack';
+import { SettingsModal } from './components/SettingsModal';
+import { apiClient } from './services/apiClient';
+import { NaturalAudioEngine, VoiceInputController } from './services/audioEngine';
+import { CallSocketClient, type ServerCallEvent } from './services/callSocket';
+import type {
+  AvatarAnimation,
+  AvatarEmotion,
+  CameraPreset,
+  ChatMessage,
+  ConnectorInfo,
+  HealthStatus,
+  KnowledgeDoc,
+  MemoryItem,
+  ProactiveAlert,
+  Reminder,
+  SkillInfo,
+  Ticket,
+  TicketAuditResponse,
+  VoiceOption,
+} from './types/assistant';
+
+const CAMERA_CYCLE: CameraPreset[] = ['portrait', 'closeup', 'orbit'];
+const EMOTION_CYCLE: AvatarEmotion[] = [
+  'warm',
+  'happy',
+  'proud',
+  'thinking',
+  'skeptical',
+  'concerned',
+  'surprised',
+  'neutral',
+];
+
+export const App: React.FC = () => {
+  const sessionId = useMemo(() => {
+    const existing = window.localStorage.getItem('rin_session_id');
+    if (existing) return existing;
+    const fresh = `call-${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem('rin_session_id', fresh);
+    return fresh;
+  }, []);
+
+  const audioEngine = useMemo(() => new NaturalAudioEngine(), []);
+  const voiceInput = useMemo(() => new VoiceInputController(), []);
+  const sceneRef = useRef<HaerinCustom3DEngine | null>(null);
+  const socketRef = useRef<CallSocketClient | null>(null);
+
+  const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
+  const initialStyle = useMemo<HaerinStyleId>(() => {
+    const s = urlParams.get('style');
+    if (s === 'haerin_star' || s === 'haerin_beanie' || s === 'haerin_chic' || s === 'haerin_cozy') {
+      return s;
+    }
+    return 'haerin_star';
+  }, [urlParams]);
+  const initialCam = useMemo<CameraPreset>(() => {
+    const c = urlParams.get('cam');
+    if (c === 'portrait' || c === 'closeup' || c === 'orbit') return c;
+    return 'portrait';
+  }, [urlParams]);
+
+  const [isConnected, setIsConnected] = useState(false);
+  const [isThinking, setIsThinking] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(() => urlParams.get('drawer') !== '0');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initialCam);
+  const [activeStyleId, setActiveStyleId] = useState<HaerinStyleId>(initialStyle);
+
+  const [emotion, setEmotion] = useState<AvatarEmotion>('warm');
+  const [animationSignal, setAnimationSignal] = useState<{
+    anim: AvatarAnimation;
+    seq: number;
+  }>({ anim: 'idle', seq: 0 });
+  const [subtitle, setSubtitle] = useState('');
+  const [interimSpeech, setInterimSpeech] = useState('');
+
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [voices, setVoices] = useState<VoiceOption[]>([]);
+  const [selectedVoice, setSelectedVoice] = useState('haerin_soft');
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [docs, setDocs] = useState<KnowledgeDoc[]>([]);
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
+  const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
+  const [alerts, setAlerts] = useState<ProactiveAlert[]>([]);
+
+  const sampleLipSync = useCallback(() => audioEngine.sampleLipSync(), [audioEngine]);
+
+  useEffect(() => {
+    const unlockOnce = () => audioEngine.unlock();
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    window.addEventListener('keydown', unlockOnce, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+  }, [audioEngine]);
+
+  const refreshWorkspace = useCallback(async () => {
+    try {
+      const [h, t, r, m, k, s, v] = await Promise.all([
+        apiClient.getHealth(),
+        apiClient.listTickets(),
+        apiClient.listReminders(),
+        apiClient.listMemories(),
+        apiClient.listKnowledge(),
+        apiClient.listSkills(),
+        apiClient.listVoices(),
+      ]);
+      setHealth(h);
+      setTickets(t);
+      setReminders(r);
+      setMemories(m);
+      setDocs(k);
+      setSkills(s.skills);
+      setConnectors(s.connectors);
+      setVoices(v.curated_voices);
+      setSelectedVoice((prev) =>
+        v.curated_voices.some((opt) => opt.id === prev) ? prev : v.default_voice,
+      );
+    } catch {
+      // Backend might still be booting
+    }
+  }, []);
+
+  useEffect(() => {
+    const tg = (
+      window as unknown as { Telegram?: { WebApp?: { ready: () => void; expand: () => void } } }
+    ).Telegram?.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      setDrawerOpen(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    audioEngine.setCallbacks({
+      onSpeakingChange: setIsSpeaking,
+      onAutoplayBlocked: setAutoplayBlocked,
+      onError: (msg) => setSubtitle(msg),
+    });
+    void refreshWorkspace();
+    void apiClient
+      .getChatHistory(sessionId)
+      .then((hist) => {
+        if (hist.length > 0) {
+          setMessages(
+            hist.map((m) => ({
+              id: m.id,
+              role: m.role,
+              content: m.content,
+              emotion: m.emotion as AvatarEmotion,
+              animation: m.animation as AvatarAnimation,
+              created_at: m.created_at,
+            })),
+          );
+        }
+      })
+      .catch(() => {});
+  }, [audioEngine, refreshWorkspace, sessionId]);
+
+  const handleServerEvent = useCallback(
+    (ev: ServerCallEvent) => {
+      if (ev.type === 'assistant_thinking') {
+        setIsThinking(true);
+        setEmotion('thinking');
+        setAnimationSignal((s) => ({ anim: 'tilt', seq: s.seq + 1 }));
+        return;
+      }
+
+      if (ev.type === 'user_transcript') {
+        setInterimSpeech('');
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `u-${Date.now()}`,
+            role: 'user',
+            content: ev.text,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+        return;
+      }
+
+      if (ev.type === 'assistant_reply') {
+        setIsThinking(false);
+        setEmotion(ev.emotion);
+        setAnimationSignal((s) => ({ anim: ev.animation, seq: s.seq + 1 }));
+        setSubtitle(ev.display_text);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            content: ev.display_text,
+            emotion: ev.emotion,
+            animation: ev.animation,
+            critique: ev.critique,
+            tool_trace: ev.tool_trace,
+            engine_used: ev.engine_used,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+
+        if (voiceEnabled && ev.audio_base64) {
+          void audioEngine.playBase64Audio(
+            ev.audio_base64,
+            ev.audio_mime_type || 'audio/wav',
+          );
+        }
+        void refreshWorkspace();
+        return;
+      }
+
+      if (ev.type === 'proactive_notification') {
+        setEmotion(ev.emotion || 'concerned');
+        setAnimationSignal((s) => ({ anim: 'lean_in', seq: s.seq + 1 }));
+        setSubtitle(`🔔 ${ev.title}: ${ev.message}`);
+        if (voiceEnabled) {
+          void audioEngine.speakTextViaApi(ev.message, ev.emotion || 'warm', selectedVoice);
+        }
+        const alertId = `alert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        setAlerts((prev) => [
+          {
+            id: alertId,
+            title: ev.title,
+            message: ev.message,
+            kind: ev.kind,
+            emotion: ev.emotion,
+            ticket_id: ev.ticket_id,
+            reminder_id: ev.reminder_id,
+          },
+          ...prev.slice(0, 3),
+        ]);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: alertId,
+            role: 'proactive',
+            content: `🔔 ${ev.title}\n${ev.message}`,
+            emotion: ev.emotion,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+        void refreshWorkspace();
+        return;
+      }
+
+      if (ev.type === 'interrupted') {
+        setIsThinking(false);
+        audioEngine.stop();
+        return;
+      }
+
+      if (ev.type === 'error' || ev.type === 'transcription_empty') {
+        setIsThinking(false);
+        setSubtitle(ev.message);
+      }
+    },
+    [audioEngine, refreshWorkspace, selectedVoice, voiceEnabled],
+  );
+
+  const handleServerEventRef = useRef(handleServerEvent);
+  handleServerEventRef.current = handleServerEvent;
+
+  useEffect(() => {
+    const client = new CallSocketClient(
+      sessionId,
+      (ev) => handleServerEventRef.current(ev),
+      setIsConnected,
+    );
+    socketRef.current = client;
+    client.connect();
+    return () => {
+      client.disconnect();
+      socketRef.current = null;
+    };
+  }, [sessionId]);
+
+  const sendText = useCallback(
+    (text: string) => {
+      audioEngine.unlock();
+      audioEngine.stop();
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `u-${Date.now()}`,
+          role: 'user',
+          content: text,
+          created_at: new Date().toISOString(),
+        },
+      ]);
+      socketRef.current?.sendText(text, voiceEnabled, selectedVoice);
+    },
+    [audioEngine, selectedVoice, voiceEnabled],
+  );
+
+  const handleTestVoice = useCallback(() => {
+    audioEngine.unlock();
+    const greeting =
+      'Hai! Aku Rin. Sekarang suaraku pakai VoxCPM 2 empat puluh delapan kilohertz langsung di Mac kamu, fasih bahasa Indonesia yang lembut dan natural. Kita atur prioritas kamu pelan-pelan ya hari ini!';
+    setEmotion('happy');
+    setAnimationSignal((s) => ({ anim: 'wave', seq: s.seq + 1 }));
+    setSubtitle(greeting);
+    void audioEngine.speakTextViaApi(greeting, 'happy', selectedVoice);
+  }, [audioEngine, selectedVoice]);
+
+  const handleReplayMessage = useCallback(
+    (text: string, msgEmotion?: AvatarEmotion) => {
+      audioEngine.unlock();
+      const em = msgEmotion || 'warm';
+      setEmotion(em);
+      void audioEngine.speakTextViaApi(text, em, selectedVoice);
+    },
+    [audioEngine, selectedVoice],
+  );
+
+  const handleInterrupt = useCallback(() => {
+    audioEngine.stop();
+    socketRef.current?.interrupt();
+    setIsThinking(false);
+  }, [audioEngine]);
+
+  const handleToggleMic = useCallback(() => {
+    audioEngine.unlock();
+    if (isRecording) {
+      voiceInput.stop();
+      setIsRecording(false);
+      return;
+    }
+    audioEngine.stop();
+    const preferNativePcm =
+      health?.voice.stt_provider === 'indonesian_pcm' ||
+      health?.voice.stt_provider === 'lfm3_audio_pcm' ||
+      health?.voice.stt_provider === 'gemini_live_native_pcm';
+    const preferServerStt =
+      !preferNativePcm &&
+      health?.voice.stt_provider !== undefined &&
+      health.voice.stt_provider !== 'none';
+
+    void voiceInput
+      .start({
+        language: health?.language ?? 'id',
+        preferNativePcm,
+        preferServerStt,
+        onInterimText: setInterimSpeech,
+        onFinalText: (text) => {
+          setInterimSpeech('');
+          sendText(text);
+        },
+        onAudioBlob: (b64, mime) => {
+          setInterimSpeech('');
+          socketRef.current?.sendAudioBase64(b64, mime, voiceEnabled, selectedVoice);
+        },
+        onPcmAudio: (pcmB64, sr) => {
+          setInterimSpeech('');
+          socketRef.current?.sendPcmAudio(pcmB64, sr, selectedVoice);
+        },
+        onStateChange: setIsRecording,
+      })
+      .catch(() => {
+        setSubtitle('Izin mikrofon belum aktif. Izinkan akses mic di browser untuk bicara langsung.');
+      });
+  }, [audioEngine, health, isRecording, selectedVoice, sendText, voiceEnabled, voiceInput]);
+
+  const handleAuditResult = useCallback(
+    (res: TicketAuditResponse) => {
+      audioEngine.unlock();
+      const pushback = res.assessment.should_pushback;
+      const em: AvatarEmotion = pushback ? 'skeptical' : 'happy';
+      const cleanMsg =
+        res.advisor_message.replace(/\[(face|anim):[^\]]+\]/gi, '').trim() ||
+        `Audit selesai (Risk ${res.assessment.risk_score}/100).`;
+      setEmotion(em);
+      setAnimationSignal((s) => ({ anim: pushback ? 'shake_head' : 'nod', seq: s.seq + 1 }));
+      setSubtitle(cleanMsg);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `audit-${Date.now()}`,
+          role: 'assistant',
+          content: cleanMsg,
+          emotion: em,
+          critique: res.assessment,
+          tool_trace: res.workflow_trace,
+          created_at: new Date().toISOString(),
+        },
+      ]);
+      if (voiceEnabled && cleanMsg) {
+        void audioEngine.speakTextViaApi(cleanMsg, em, selectedVoice);
+      }
+    },
+    [audioEngine, selectedVoice, voiceEnabled],
+  );
+
+  const handleSelectStyle = useCallback((id: HaerinStyleId) => {
+    setActiveStyleId(id);
+    void sceneRef.current?.setStyle(id);
+  }, []);
+
+  const handleStyleInfo = useCallback((style: HaerinStyleMeta) => {
+    setActiveStyleId(style.id);
+  }, []);
+
+  const handlePlayPose = useCallback((pose: InteractivePoseId) => {
+    void sceneRef.current?.playInteractivePose(pose, true);
+  }, []);
+
+  const handleUploadGlb = useCallback((file: File) => {
+    void sceneRef.current?.loadCustomGlbFile(file);
+  }, []);
+
+  const handleCycleCamera = () => {
+    const idx = CAMERA_CYCLE.indexOf(cameraPreset);
+    setCameraPreset(CAMERA_CYCLE[(idx + 1) % CAMERA_CYCLE.length]);
+  };
+
+  const handleCycleEmotion = () => {
+    const idx = EMOTION_CYCLE.indexOf(emotion);
+    setEmotion(EMOTION_CYCLE[(idx + 1) % EMOTION_CYCLE.length]);
+  };
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[#1e2230] text-slate-100">
+      {/* Main Haerin Studio Video-Call Viewport */}
+      <main className="relative flex-1 h-full min-w-0">
+        <AvatarStage
+          assistantName={health?.assistant_name ?? 'Rin'}
+          emotion={emotion}
+          animationSignal={animationSignal}
+          isThinking={isThinking}
+          isSpeaking={isSpeaking}
+          isConnected={isConnected}
+          autoplayBlocked={autoplayBlocked}
+          cameraPreset={cameraPreset}
+          activeStyleId={activeStyleId}
+          subtitle={subtitle}
+          interimSpeech={interimSpeech}
+          engineLabel={
+            health
+              ? `VoxCPM2 48kHz Natural Indo (MLX) · ADK + LangGraph`
+              : 'Connecting to RIN Studio…'
+          }
+          sampleLipSync={sampleLipSync}
+          sceneRef={sceneRef}
+          onStyleInfo={handleStyleInfo}
+          onSelectStyle={handleSelectStyle}
+          onSelectCameraPreset={setCameraPreset}
+          onPlayPose={handlePlayPose}
+          onUploadGlb={handleUploadGlb}
+          onUnlockAudio={() => audioEngine.unlock()}
+          onTestVoice={handleTestVoice}
+          onCycleEmotion={handleCycleEmotion}
+        />
+
+        <CallControls
+          isRecording={isRecording}
+          isSpeaking={isSpeaking}
+          isThinking={isThinking}
+          voiceEnabled={voiceEnabled}
+          cameraPreset={cameraPreset}
+          drawerOpen={drawerOpen}
+          onToggleMic={handleToggleMic}
+          onInterrupt={handleInterrupt}
+          onToggleVoice={() => {
+            audioEngine.unlock();
+            if (voiceEnabled) audioEngine.stop();
+            setVoiceEnabled((v) => !v);
+          }}
+          onCycleCamera={handleCycleCamera}
+          onToggleDrawer={() => setDrawerOpen((v) => !v)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onSendText={sendText}
+        />
+      </main>
+
+      {/* Collapsible Agentic Workspace Drawer */}
+      <CockpitDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        messages={messages}
+        tickets={tickets}
+        reminders={reminders}
+        memories={memories}
+        docs={docs}
+        skills={skills}
+        connectors={connectors}
+        health={health}
+        onQuickPrompt={sendText}
+        onReplayMessage={handleReplayMessage}
+        onRefreshAll={() => void refreshWorkspace()}
+        onAuditResult={handleAuditResult}
+      />
+
+      {/* Live Proactive Notifications Stack */}
+      <ProactiveToastStack
+        alerts={alerts}
+        onDismiss={(id) => setAlerts((prev) => prev.filter((a) => a.id !== id))}
+        onBreakdownTicket={async (ticketId, alertId) => {
+          setAlerts((prev) => prev.filter((a) => a.id !== alertId));
+          const res = await apiClient.auditAndBreakdownTicket(ticketId, true);
+          handleAuditResult(res);
+          void refreshWorkspace();
+        }}
+        onSnoozeReminder={async (remId, alertId) => {
+          setAlerts((prev) => prev.filter((a) => a.id !== alertId));
+          await apiClient.snoozeReminder(remId, 30);
+          void refreshWorkspace();
+        }}
+      />
+
+      {/* Haerin Styles & Zero-TTS Native Voice Settings Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        activeStyleId={activeStyleId}
+        voices={voices}
+        selectedVoice={selectedVoice}
+        onSelectVoice={setSelectedVoice}
+        onTestVoice={handleTestVoice}
+        onSelectStyle={handleSelectStyle}
+        onPlayPose={handlePlayPose}
+        onUploadGlb={handleUploadGlb}
+        onTestExpression={(em, anim) => {
+          setEmotion(em);
+          setAnimationSignal((s) => ({ anim, seq: s.seq + 1 }));
+        }}
+      />
+    </div>
+  );
+};
+
+export default App;

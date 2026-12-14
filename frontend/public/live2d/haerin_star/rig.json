@@ -1,0 +1,49 @@
+{
+  "id": "haerin_star",
+  "name": "Haerin Star Knit",
+  "subtitle": "Genshin Live2D \u00b7 Long Jet-Black Hair \u00b7 Wispy Bangs \u00b7 Star Knit",
+  "accent": "#a78bfa",
+  "characterUrl": "/live2d/haerin_star/character.png?v=l2d1",
+  "depthUrl": "/live2d/haerin_star/depth.png?v=l2d1",
+  "thumbUrl": "/live2d/haerin_star/thumb.jpg?v=l2d1",
+  "rig": {
+    "width": 960,
+    "height": 1280,
+    "aspect": 0.75,
+    "fullBody": true,
+    "faceCx": 0.5,
+    "faceW": 0.16146,
+    "headTopV": 0.15781,
+    "eyeL": {
+      "u": 0.44792,
+      "v": 0.28594,
+      "rx": 0.02341,
+      "ry": 0.01066
+    },
+    "eyeR": {
+      "u": 0.55208,
+      "v": 0.28594,
+      "rx": 0.02341,
+      "ry": 0.01066
+    },
+    "mouth": {
+      "u": 0.5,
+      "v": 0.34453,
+      "rx": 0.0218,
+      "ry": 0.00787
+    },
+    "chinV": 0.37266,
+    "neckV": 0.39219,
+    "shoulderV": 0.43047,
+    "skinRGB": [
+      0.9765,
+      0.8745,
+      0.8039
+    ],
+    "lipRGB": [
+      0.9059,
+      0.5961,
+      0.5373
+    ]
+  }
+}
