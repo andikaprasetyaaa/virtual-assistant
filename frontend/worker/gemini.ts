@@ -67,6 +67,35 @@ export function resolveVoice(requested: string | null | undefined, fallback: str
   return VOICE_OPTIONS.some((v) => v.id === mapped) ? mapped : fallback;
 }
 
+const CHAT_MODEL_FALLBACKS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.6-flash',
+  'gemini-3.7-flash',
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
+] as const;
+
+const TTS_MODEL_FALLBACKS = [
+  'gemini-3.8-flash-tts',
+  'gemini-3.8-flash-lite-tts',
+  'gemini-3.1-flash-tts-preview',
+  'gemini-2.5-flash-preview-tts',
+] as const;
+
+function uniqueModels(primary: string, fallbacks: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of [primary, ...fallbacks]) {
+    const clean = m.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 export class GeminiClient {
   constructor(private readonly apiKey: string) {}
 
@@ -85,10 +114,35 @@ export class GeminiClient {
     return data.candidates?.[0]?.content?.parts ?? [];
   }
 
-  /** JSON-mode reasoning call returning the parsed object. */
+  private async generateWithCascade(
+    models: string[],
+    body: unknown,
+    timeoutMs: number,
+  ): Promise<{ parts: GeminiPart[]; model: string }> {
+    let lastErr: unknown = new GeminiError('No Gemini models available', 503);
+    for (const model of models) {
+      try {
+        const parts = await this.generate(model, body, timeoutMs);
+        if (parts.length > 0) return { parts, model };
+        lastErr = new GeminiError(`Gemini ${model} returned empty parts`, 502);
+      } catch (err) {
+        lastErr = err;
+        const status = err instanceof GeminiError ? err.status : 0;
+        // Cascade immediately on quota (429), not-found (404), or transient server/timeout errors
+        if (status === 429 || status === 404 || status >= 500 || status === 0) {
+          console.warn(JSON.stringify({ message: 'gemini_model_cascade', failed_model: model, status }));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr;
+  }
+
+  /** JSON-mode reasoning call returning the parsed object (auto-cascades on 429). */
   async generateJson<T>(model: string, system: string, contents: GeminiContent[], schema: unknown): Promise<T> {
-    const parts = await this.generate(
-      model,
+    const { parts } = await this.generateWithCascade(
+      uniqueModels(model, CHAT_MODEL_FALLBACKS),
       {
         systemInstruction: { parts: [{ text: system }] },
         contents,
@@ -98,38 +152,63 @@ export class GeminiClient {
           responseSchema: schema,
         },
       },
-      25_000,
+      22_000,
     );
     const text = parts.map((p) => p.text ?? '').join('');
     return JSON.parse(text) as T;
   }
 
-  /** Natural Indonesian neural speech. Always returns a browser-decodable WAV. */
+  /** Natural Indonesian neural speech with Haerin vocal profile (auto-cascades on 429). */
   async synthesize(model: string, text: string, voice: string, style: string): Promise<Uint8Array> {
-    const parts = await this.generate(
-      model,
-      {
-        contents: [{ role: 'user', parts: [{ text: `${style}\n${text}` }] }],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+    const models = uniqueModels(model, TTS_MODEL_FALLBACKS);
+    const body = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `${style}\nRead ONLY the following Bahasa Indonesia text aloud verbatim without answering or adding extra words:\n"${text}"`,
+            },
+          ],
         },
+      ],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
       },
-      28_000,
-    );
-    const inline = parts.find((p) => p.inlineData)?.inlineData;
-    if (!inline) throw new GeminiError('TTS returned no audio', 502);
-    const bytes = base64ToBytes(inline.data);
-    const mime = inline.mimeType.toLowerCase();
-    if (mime.includes('wav')) return bytes;
-    const rate = Number(/rate=(\d+)/.exec(mime)?.[1] ?? 24000);
-    return pcm16ToWav(bytes, rate);
+    };
+
+    let lastErr: unknown = new GeminiError('TTS returned no audio', 502);
+    for (const m of models) {
+      try {
+        const parts = await this.generate(m, body, 22_000);
+        const inline = parts.find((p) => p.inlineData)?.inlineData;
+        if (!inline) {
+          lastErr = new GeminiError(`TTS ${m} returned no inlineData`, 502);
+          continue;
+        }
+        const bytes = base64ToBytes(inline.data);
+        const mime = inline.mimeType.toLowerCase();
+        if (mime.includes('wav')) return bytes;
+        const rate = Number(/rate=(\d+)/.exec(mime)?.[1] ?? 24000);
+        return pcm16ToWav(bytes, rate);
+      } catch (err) {
+        lastErr = err;
+        const status = err instanceof GeminiError ? err.status : 0;
+        if (status === 429 || status === 404 || status >= 500 || status === 0) {
+          console.warn(JSON.stringify({ message: 'tts_model_cascade', failed_model: m, status }));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr;
   }
 
-  /** Transcribes browser audio (webm/ogg/mp4/wav) or raw PCM16 spoken in Indonesian. */
+  /** Transcribes browser audio (webm/ogg/mp4/wav) spoken in Indonesian (auto-cascades on 429). */
   async transcribeAudio(model: string, audioBase64: string, mimeType: string): Promise<string> {
-    const parts = await this.generate(
-      model,
+    const { parts } = await this.generateWithCascade(
+      uniqueModels(model, CHAT_MODEL_FALLBACKS),
       {
         contents: [
           {

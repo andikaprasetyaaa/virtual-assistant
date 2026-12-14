@@ -4,12 +4,9 @@ import type { AvatarEmotion, LipSyncFrame } from '../types/assistant';
 /**
  * Bulletproof Natural Neural Audio Playback & 60 FPS Lip-Sync Engine.
  *
- * Fixes browser autoplay suspension by:
- * 1) Eagerly unlocking AudioContext on any user gesture (pointerdown/keydown/click)
- * 2) Explicitly awaiting `audioCtx.resume()` before playback
- * 3) Automatically falling back to HTMLAudioElement + natural vowel envelope if
- *    Web Audio decoding or AudioContext state is restricted
- * 4) Tracking queued audio so a 1-click "Aktifkan Suara" button can replay immediately
+ * Uses a single persistently-unlocked Web Audio API `AudioContext` so async
+ * cloud WAV replies play reliably on desktop Chrome, Galaxy S22 Ultra Chrome,
+ * and iOS Safari without hitting mobile autoplay blocks or base64 overhead.
  */
 export class NaturalAudioEngine {
   private audioCtx: AudioContext | null = null;
@@ -24,7 +21,8 @@ export class NaturalAudioEngine {
   private htmlFallbackPlaying = false;
   private fallbackStartMs = 0;
   private smoothOpen = 0;
-  private pendingReplay: { base64: string; mimeType: string } | null = null;
+  private pendingReplay: { buffer: ArrayBuffer; mimeType: string } | null = null;
+  private playbackSeq = 0;
 
   private onSpeakingChange?: (speaking: boolean) => void;
   private onAutoplayBlocked?: (blocked: boolean) => void;
@@ -44,7 +42,7 @@ export class NaturalAudioEngine {
     return this.playing;
   }
 
-  /** Must be called synchronously inside user click / keydown / submit handlers. */
+  /** Must be called synchronously inside user click / tap / keydown handlers. */
   unlock(): void {
     const ctx = this.ensureContext();
     if (ctx.state === 'suspended') {
@@ -57,7 +55,7 @@ export class NaturalAudioEngine {
       this.onAutoplayBlocked?.(false);
     }
 
-    // Play a 1-sample silent buffer to firmly unlock iOS/macOS Safari & Chrome audio
+    // Play a 1-sample silent buffer to permanently unlock iOS/Android/macOS audio
     try {
       const silent = ctx.createBuffer(1, 1, 22050);
       const src = ctx.createBufferSource();
@@ -65,14 +63,13 @@ export class NaturalAudioEngine {
       src.connect(ctx.destination);
       src.start(0);
     } catch {
-      // Ignore if already unlocked
+      // Already unlocked
     }
 
-    // If audio was waiting for a user gesture, play it immediately
     if (this.pendingReplay && !this.playing) {
       const queued = this.pendingReplay;
       this.pendingReplay = null;
-      void this.playBase64Audio(queued.base64, queued.mimeType);
+      void this.playAudioArrayBuffer(queued.buffer, queued.mimeType);
     }
   }
 
@@ -92,20 +89,22 @@ export class NaturalAudioEngine {
     return this.audioCtx;
   }
 
-  async playBase64Audio(base64Audio: string, mimeType = 'audio/mpeg'): Promise<void> {
-    if (!base64Audio) return;
+  async playAudioArrayBuffer(buffer: ArrayBuffer, mimeType = 'audio/wav'): Promise<void> {
+    if (!buffer || buffer.byteLength < 64) return;
     this.stop();
+    const mySeq = ++this.playbackSeq;
 
-    const bytes = this.base64ToBytes(base64Audio);
-
-    // Path 1: Web Audio API (provides true 60 FPS FFT lip-sync!)
+    // Path 1: Direct Web Audio API decode (60 FPS FFT lip-sync + mobile autoplay safe once unlocked!)
     try {
       const ctx = this.ensureContext();
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
+      if (mySeq !== this.playbackSeq) return;
       if (ctx.state === 'running') {
-        const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
+        const decoded = await ctx.decodeAudioData(buffer.slice(0));
+        if (mySeq !== this.playbackSeq) return;
+
         const source = ctx.createBufferSource();
         source.buffer = decoded;
         if (this.analyser) {
@@ -137,9 +136,11 @@ export class NaturalAudioEngine {
       console.warn('[AudioEngine] WebAudio path failed, switching to HTMLAudio fallback:', webAudioErr);
     }
 
-    // Path 2: Native HTMLAudioElement fallback (maximally compatible with MP3 streams)
+    if (mySeq !== this.playbackSeq) return;
+
+    // Path 2: Native HTMLAudioElement fallback
     try {
-      const blob = new Blob([bytes], { type: mimeType });
+      const blob = new Blob([buffer], { type: mimeType });
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
       audio.volume = 1.0;
@@ -169,10 +170,16 @@ export class NaturalAudioEngine {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('[AudioEngine] Playback blocked or failed:', msg);
-      this.pendingReplay = { base64: base64Audio, mimeType };
+      this.pendingReplay = { buffer: buffer.slice(0), mimeType };
       this.onAutoplayBlocked?.(true);
-      this.onError?.('Browser memblokir autoplay suara — klik tombol "Aktifkan Suara" untuk memutar.');
+      this.onError?.('Browser menahan suara — ketuk "Aktifkan Suara" sekali untuk memutar.');
     }
+  }
+
+  async playBase64Audio(base64Audio: string, mimeType = 'audio/wav'): Promise<void> {
+    if (!base64Audio) return;
+    const bytes = this.base64ToBytes(base64Audio);
+    await this.playAudioArrayBuffer(bytes.buffer.slice(0), mimeType);
   }
 
   /** Synthesizes and plays text directly via backend Haerin Neural Voice API. */
@@ -183,7 +190,7 @@ export class NaturalAudioEngine {
   ): Promise<void> {
     const cleaned = text.trim();
     if (!cleaned) return;
-    this.unlock();
+    const mySeq = ++this.playbackSeq;
 
     try {
       const resp = await fetch(apiUrl('/api/v1/voice/synthesize'), {
@@ -195,27 +202,25 @@ export class NaturalAudioEngine {
           voice_override: voiceOverride || null,
         }),
       });
+      if (mySeq !== this.playbackSeq) return; // Interrupted while synthesizing
       if (!resp.ok) {
         this.onError?.(`Gagal memutar suara (${resp.status}). Coba lagi sebentar ya.`);
         return;
       }
       const mimeType = resp.headers.get('content-type') || 'audio/wav';
       const buf = await resp.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let bin = '';
-      const step = 0x8000;
-      for (let i = 0; i < bytes.length; i += step) {
-        bin += String.fromCharCode(...bytes.subarray(i, i + step));
-      }
-      await this.playBase64Audio(btoa(bin), mimeType);
+      if (mySeq !== this.playbackSeq) return;
+      await this.playAudioArrayBuffer(buf, mimeType);
     } catch (err) {
+      if (mySeq !== this.playbackSeq) return;
       console.warn('[AudioEngine] speakTextViaApi failed:', err);
-      this.onError?.('Koneksi suara sedang terganggu — coba klik tombol Suara lagi.');
+      this.onError?.('Koneksi suara sedang terganggu — coba lagi sebentar ya.');
     }
   }
 
   /** Instant barge-in stop (<20ms). */
   stop(): void {
+    this.playbackSeq += 1;
     if (this.currentSource) {
       try {
         this.currentSource.onended = null;
@@ -263,7 +268,7 @@ export class NaturalAudioEngine {
     return bytes;
   }
 
-  /** Samples live audio energy & formant bands to drive 60 FPS anime VRM lip-sync. */
+  /** Samples live audio energy & formant bands to drive 60 FPS Live2D lip-sync. */
   sampleLipSync(): LipSyncFrame {
     if (!this.playing) {
       this.smoothOpen *= 0.8;
@@ -278,7 +283,6 @@ export class NaturalAudioEngine {
       };
     }
 
-    // Synthetic smooth speech rhythm when HTMLAudio fallback is active
     if (this.htmlFallbackPlaying || !this.analyser || !this.timeData || !this.freqData) {
       const t = (performance.now() - this.fallbackStartMs) / 1000;
       const syll = Math.max(0, Math.sin(t * 11.5) * 0.55 + Math.sin(t * 17.3) * 0.35 + 0.25);
@@ -330,226 +334,240 @@ export class NaturalAudioEngine {
   }
 }
 
-interface BrowserSpeechRecognition {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
-  onerror: ((ev: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(bin);
 }
 
+function pickRecorderMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ];
+  for (const c of candidates) {
+    if (MediaRecorder.isTypeSupported(c)) return c;
+  }
+  return '';
+}
+
+/**
+ * Hands-Free Voice Call Input Controller with Live Silence Detection (VAD).
+ *
+ * - Keeps the microphone stream active across turns so Rin automatically
+ *   hears when you start speaking and auto-sends ~1.25s after you pause!
+ * - Zero deprecated ScriptProcessorNode; works cleanly on Galaxy S22 Ultra
+ *   Chrome, iOS Safari, and Desktop Chrome/Edge/Firefox.
+ */
 export class VoiceInputController {
-  private recognition: BrowserSpeechRecognition | null = null;
+  private stream: MediaStream | null = null;
+  private vadCtx: AudioContext | null = null;
+  private vadAnalyser: AnalyserNode | null = null;
+  private vadTimer: number | null = null;
   private recorder: MediaRecorder | null = null;
-  private pcmCtx: AudioContext | null = null;
-  private pcmStream: MediaStream | null = null;
-  private pcmProcessor: ScriptProcessorNode | null = null;
-  private pcmChunks: Float32Array[] = [];
-  private pcmOnComplete: ((pcmBase64: string, sampleRate: number) => void) | null = null;
-  private pcmOnState: ((recording: boolean) => void) | null = null;
   private chunks: Blob[] = [];
+
   private active = false;
+  private speechDetected = false;
+  private discardCurrent = false;
+  private idleRefresh = false;
 
   get isRecording(): boolean {
     return this.active;
   }
 
-  async start(opts: {
-    language: string;
-    preferNativePcm: boolean;
-    preferServerStt: boolean;
+  get hasSpoken(): boolean {
+    return this.speechDetected;
+  }
+
+  private async ensureMicStream(): Promise<MediaStream> {
+    if (this.stream && this.stream.getTracks().some((t) => t.readyState === 'live')) {
+      return this.stream;
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
+    this.stream = stream;
+    return stream;
+  }
+
+  /**
+   * Starts listening for ONE natural spoken utterance with automatic end-of-speech
+   * silence detection (VAD). Resolves immediately once mic capture begins.
+   */
+  async startUtterance(opts: {
     onInterimText: (text: string) => void;
-    onFinalText: (text: string) => void;
-    onAudioBlob: (base64: string, mimeType: string) => void;
-    onPcmAudio: (pcmBase64: string, sampleRate: number) => void;
+    onAudioCaptured: (base64: string, mimeType: string) => void;
     onStateChange: (recording: boolean) => void;
   }): Promise<void> {
     if (this.active) return;
 
-    // Path 1: TRUE Native Speech-to-Speech (raw 16kHz PCM16 straight to Gemini Live!)
-    if (opts.preferNativePcm) {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
-      });
-      const Ctx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new Ctx();
-      const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
-      this.pcmChunks = [];
-      processor.onaudioprocess = (ev) => {
-        const input = ev.inputBuffer.getChannelData(0);
-        this.pcmChunks.push(new Float32Array(input));
-      };
-      source.connect(processor);
-      processor.connect(ctx.destination);
+    const stream = await this.ensureMicStream();
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
-      this.pcmCtx = ctx;
-      this.pcmStream = stream;
-      this.pcmProcessor = processor;
-      this.pcmOnComplete = opts.onPcmAudio;
-      this.pcmOnState = opts.onStateChange;
-      this.active = true;
-      opts.onStateChange(true);
-      opts.onInterimText('Mendengarkan suara Bahasa Indonesia kamu… Klik mic lagi untuk kirim.');
-      return;
+    if (!this.vadCtx || this.vadCtx.state === 'closed') {
+      this.vadCtx = new Ctx();
+      const source = this.vadCtx.createMediaStreamSource(stream);
+      this.vadAnalyser = this.vadCtx.createAnalyser();
+      this.vadAnalyser.fftSize = 1024;
+      this.vadAnalyser.smoothingTimeConstant = 0.5;
+      source.connect(this.vadAnalyser);
+    }
+    if (this.vadCtx.state === 'suspended') {
+      await this.vadCtx.resume();
     }
 
-    const win = window as unknown as {
-      SpeechRecognition?: new () => BrowserSpeechRecognition;
-      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
-    };
-    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    const mimeType = pickRecorderMimeType();
+    const recorder = mimeType
+      ? new MediaRecorder(stream, { mimeType })
+      : new MediaRecorder(stream);
 
-    if (!opts.preferServerStt && SpeechRec) {
-      const rec = new SpeechRec();
-      rec.lang = opts.language === 'id' ? 'id-ID' : 'en-US';
-      rec.interimResults = true;
-      rec.continuous = false;
-      let latest = '';
-
-      rec.onresult = (ev) => {
-        let combined = '';
-        let finalHit = false;
-        for (let i = 0; i < ev.results.length; i++) {
-          const item = ev.results[i];
-          combined += item[0]?.transcript ?? '';
-          if (item.isFinal) finalHit = true;
-        }
-        latest = combined.trim();
-        opts.onInterimText(latest);
-        if (finalHit && latest) {
-          opts.onFinalText(latest);
-          latest = '';
-        }
-      };
-      rec.onerror = () => {
-        this.active = false;
-        opts.onStateChange(false);
-      };
-      rec.onend = () => {
-        this.active = false;
-        opts.onStateChange(false);
-        if (latest) {
-          opts.onFinalText(latest);
-          latest = '';
-        }
-      };
-
-      this.recognition = rec;
-      this.active = true;
-      opts.onStateChange(true);
-      rec.start();
-      return;
-    }
-
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-      ? 'audio/webm;codecs=opus'
-      : 'audio/webm';
-    const recorder = new MediaRecorder(stream, { mimeType });
     this.chunks = [];
-    recorder.ondataavailable = (ev) => {
-      if (ev.data.size > 0) this.chunks.push(ev.data);
-    };
-    recorder.onstop = async () => {
-      stream.getTracks().forEach((t) => t.stop());
-      this.active = false;
-      opts.onStateChange(false);
-      const blob = new Blob(this.chunks, { type: mimeType });
-      if (blob.size < 400) return;
-      const buf = await blob.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let bin = '';
-      const step = 0x8000;
-      for (let i = 0; i < bytes.length; i += step) {
-        bin += String.fromCharCode(...bytes.subarray(i, i + step));
-      }
-      opts.onAudioBlob(btoa(bin), mimeType.split(';')[0]);
-    };
-
+    this.speechDetected = false;
+    this.discardCurrent = false;
+    this.idleRefresh = false;
     this.recorder = recorder;
     this.active = true;
-    opts.onStateChange(true);
-    recorder.start();
-  }
 
-  stop(): void {
-    if (this.pcmCtx && this.pcmProcessor) {
-      const sourceRate = this.pcmCtx.sampleRate;
-      const chunks = this.pcmChunks;
-      const onComplete = this.pcmOnComplete;
-      const onState = this.pcmOnState;
+    const actualMime = (recorder.mimeType || mimeType || 'audio/webm').split(';')[0];
 
-      try {
-        this.pcmProcessor.disconnect();
-        this.pcmStream?.getTracks().forEach((t) => t.stop());
-        void this.pcmCtx.close();
-      } catch {
-        // ignore
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        this.chunks.push(ev.data);
       }
-      this.pcmCtx = null;
-      this.pcmStream = null;
-      this.pcmProcessor = null;
-      this.pcmChunks = [];
-      this.pcmOnComplete = null;
-      this.pcmOnState = null;
-      this.active = false;
-      onState?.(false);
+    };
 
-      if (chunks.length > 0 && onComplete) {
-        const pcm16 = downsampleTo16kPcm16(chunks, sourceRate);
-        if (pcm16.byteLength > 1600) {
-          const bytes = new Uint8Array(pcm16.buffer);
-          let bin = '';
-          const step = 0x8000;
-          for (let i = 0; i < bytes.length; i += step) {
-            bin += String.fromCharCode(...bytes.subarray(i, i + step));
-          }
-          onComplete(btoa(bin), 16000);
-        }
-      }
-      return;
-    }
-
-    if (this.recognition) {
-      try {
-        this.recognition.stop();
-      } catch {
-        // ignore
-      }
-      this.recognition = null;
-    }
-    if (this.recorder && this.recorder.state !== 'inactive') {
-      this.recorder.stop();
+    recorder.onstop = async () => {
+      this.stopVadLoop();
+      const shouldDiscard = this.discardCurrent;
+      const shouldRefresh = this.idleRefresh;
+      const hadSpeech = this.speechDetected;
+      const captured = this.chunks;
+      this.chunks = [];
       this.recorder = null;
+      this.active = false;
+
+      if (shouldRefresh && !shouldDiscard) {
+        this.idleRefresh = false;
+        void this.startUtterance(opts);
+        return;
+      }
+
+      opts.onStateChange(false);
+      if (shouldDiscard || !hadSpeech || captured.length === 0) return;
+
+      const blob = new Blob(captured, { type: actualMime });
+      if (blob.size < 900) return;
+      const buf = await blob.arrayBuffer();
+      opts.onAudioCaptured(bytesToBase64(new Uint8Array(buf)), actualMime);
+    };
+
+    opts.onStateChange(true);
+    opts.onInterimText('Mendengarkan… langsung bicara aja');
+    recorder.start(250);
+
+    // Real-time RMS Voice Activity Detector (auto-sends ~1.25s after user finishes speaking!)
+    const timeBuf = new Float32Array(this.vadAnalyser!.fftSize);
+    const startedAt = performance.now();
+    let speechFrames = 0;
+    let speechStartedAt = 0;
+    let lastVoiceAt = 0;
+
+    this.stopVadLoop();
+    this.vadTimer = window.setInterval(() => {
+      if (!this.active || !this.vadAnalyser || !this.recorder || this.recorder.state !== 'recording') {
+        return;
+      }
+      this.vadAnalyser.getFloatTimeDomainData(timeBuf);
+      let sumSq = 0;
+      for (let i = 0; i < timeBuf.length; i++) {
+        sumSq += timeBuf[i] * timeBuf[i];
+      }
+      const rms = Math.sqrt(sumSq / timeBuf.length);
+      const now = performance.now();
+
+      // Adaptive speech detection threshold (catches soft conversational speech cleanly)
+      if (rms > 0.015) {
+        speechFrames += 1;
+        lastVoiceAt = now;
+        if (!this.speechDetected && speechFrames >= 3) {
+          this.speechDetected = true;
+          speechStartedAt = now;
+          opts.onInterimText('Mendengarkan suaramu…');
+        }
+      } else if (!this.speechDetected && speechFrames > 0) {
+        speechFrames = Math.max(0, speechFrames - 1);
+      }
+
+      if (this.speechDetected) {
+        const spokeMs = now - speechStartedAt;
+        const silentMs = now - lastVoiceAt;
+        // Auto-send smoothly after 1.25s natural pause (or 18s max turn length)
+        if ((spokeMs >= 320 && silentMs >= 1250) || spokeMs >= 18_000) {
+          opts.onInterimText('Memahami suaramu…');
+          this.finishUtterance();
+        }
+      } else if (now - startedAt > 45_000) {
+        // Silently rotate MediaRecorder buffer after 45s of silence so memory stays tiny while keeping call open
+        this.idleRefresh = true;
+        this.finishUtterance();
+      }
+    }, 65);
+  }
+
+  /** Stops the current utterance and triggers onAudioCaptured (if speech was heard). */
+  finishUtterance(): void {
+    this.stopVadLoop();
+    if (this.recorder && this.recorder.state === 'recording') {
+      try {
+        this.recorder.stop();
+      } catch {
+        // ignore
+      }
     }
+  }
+
+  /** Cancels the current utterance without sending and fully releases the microphone. */
+  shutdown(): void {
+    this.discardCurrent = true;
+    this.stopVadLoop();
+    if (this.recorder && this.recorder.state !== 'inactive') {
+      try {
+        this.recorder.stop();
+      } catch {
+        // ignore
+      }
+    }
+    this.recorder = null;
     this.active = false;
-  }
-}
-
-function downsampleTo16kPcm16(chunks: Float32Array[], inputSampleRate: number): Int16Array {
-  const targetRate = 16000;
-  let totalLen = 0;
-  for (const c of chunks) totalLen += c.length;
-  const merged = new Float32Array(totalLen);
-  let offset = 0;
-  for (const c of chunks) {
-    merged.set(c, offset);
-    offset += c.length;
+    if (this.stream) {
+      this.stream.getTracks().forEach((t) => t.stop());
+      this.stream = null;
+    }
+    if (this.vadCtx) {
+      void this.vadCtx.close().catch(() => {});
+      this.vadCtx = null;
+      this.vadAnalyser = null;
+    }
   }
 
-  const ratio = inputSampleRate / targetRate;
-  const outLen = Math.max(1, Math.floor(merged.length / ratio));
-  const out = new Int16Array(outLen);
-  for (let i = 0; i < outLen; i++) {
-    const idx = Math.min(merged.length - 1, Math.floor(i * ratio));
-    const s = Math.max(-1, Math.min(1, merged[idx]));
-    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  private stopVadLoop(): void {
+    if (this.vadTimer !== null) {
+      window.clearInterval(this.vadTimer);
+      this.vadTimer = null;
+    }
   }
-  return out;
 }

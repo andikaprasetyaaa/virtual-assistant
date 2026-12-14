@@ -19,6 +19,7 @@ import {
   reminderEvent,
   scanBreakdownNudges,
 } from './usecases';
+import { type TelegramUpdate, handleTelegramUpdate, verifyTelegramSecret } from './telegram';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -119,9 +120,24 @@ async function synthesizeReplyAudio(
   }
 }
 
-async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionContext): Promise<Response> {
   const path = url.pathname;
   const method = request.method;
+
+  // 0) 24/7 Telegram BotFather Webhook (returns 200 immediately; processes async in waitUntil)
+  if (path === '/api/v1/telegram/webhook' && method === 'POST') {
+    if (!verifyTelegramSecret(request, env)) {
+      return json({ error: 'Unauthorized webhook' }, 401);
+    }
+    const update = await readJson<TelegramUpdate>(request);
+    ctx.waitUntil(
+      handleTelegramUpdate(update, env, url.origin).catch((err) => {
+        console.error(JSON.stringify({ message: 'telegram_webhook_error', error: String(err) }));
+      }),
+    );
+    return json({ ok: true });
+  }
+
   const repo = new Repo(env.DB);
   const chatModel = env.CHAT_MODEL || 'gemini-3.5-flash-lite';
   const ttsModel = env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
@@ -152,7 +168,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       voice: {
         tts_provider: ttsModel,
         default_voice: defaultVoice,
-        stt_provider: 'indonesian_pcm',
+        stt_provider: 'gemini_audio',
       },
       scheduler_running: true,
       telegram: {
@@ -491,12 +507,24 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
 
   if (path === '/api/v1/voice/transcribe' && method === 'POST') {
-    const body = await readJson<{ audio_base64?: string; mime_type?: string }>(request);
-    if (!body.audio_base64) return json({ error: 'audio_base64 is required' }, 400);
+    const body = await readJson<{
+      audio_base64?: string;
+      pcm_base64?: string;
+      sample_rate?: number;
+      mime_type?: string;
+    }>(request);
     const gemini = getGemini(env);
     if (!gemini) return json({ error: 'GOOGLE_API_KEY secret is not configured' }, 503);
-    const transcript = await gemini.transcribeAudio(chatModel, body.audio_base64, body.mime_type || 'audio/webm');
-    return json({ text: transcript });
+    let transcript = '';
+    if (body.audio_base64) {
+      transcript = await gemini.transcribeAudio(chatModel, body.audio_base64, body.mime_type || 'audio/webm');
+    } else if (body.pcm_base64) {
+      transcript = await gemini.transcribePcm(chatModel, body.pcm_base64, Number(body.sample_rate) || 16000);
+    } else {
+      return json({ error: 'audio_base64 or pcm_base64 is required' }, 400);
+    }
+    const cleaned = /^silence$/i.test(transcript.trim()) ? '' : transcript.trim();
+    return json({ text: cleaned });
   }
 
   return json({ error: 'Not Found' }, 404);
@@ -544,7 +572,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
 
   let activeGeneration = 0;
 
-  const processUserTurn = async (userText: string, voiceEnabled: boolean, voiceOverride?: string | null) => {
+  const processUserTurn = async (userText: string, _voiceEnabled: boolean, _voiceOverride?: string | null) => {
     const gen = ++activeGeneration;
     const gemini = getGemini(env);
     if (!gemini) {
@@ -564,19 +592,16 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
 
     await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
 
-    const audio = voiceEnabled
-      ? await synthesizeReplyAudio(env, turn.spoken_text, turn.emotion, voiceOverride)
-      : null;
-    if (gen !== activeGeneration) return;
-
+    // Send reply immediately (~1.2s) without blocking WS or exceeding Cloudflare's 1 MiB WS frame cap;
+    // client streams Haerin WAV directly via POST /api/v1/voice/synthesize!
     send({
       type: 'assistant_reply',
       session_id: sessionId,
       ...turn,
       cues: [{ emotion: turn.emotion, animation: turn.animation, position_ratio: 0, intensity: 1 }],
-      audio_base64: audio?.audio_base64 ?? null,
-      audio_mime_type: audio?.audio_mime_type ?? null,
-      tts_provider: audio?.tts_provider ?? ttsModel,
+      audio_base64: null,
+      audio_mime_type: null,
+      tts_provider: ttsModel,
     });
   };
 
@@ -691,7 +716,7 @@ export default {
 
     if (url.pathname.startsWith('/api/')) {
       try {
-        return await handleApi(request, env, url);
+        return await handleApi(request, env, url, ctx);
       } catch (err) {
         console.error(
           JSON.stringify({

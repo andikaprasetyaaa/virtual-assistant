@@ -7,9 +7,9 @@ import base64
 import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
@@ -596,11 +596,25 @@ def create_app(
         return Response(content=res.audio_bytes, media_type=res.mime_type)
 
     @app.post("/api/v1/voice/transcribe")
-    async def transcribe_voice(file: Annotated[UploadFile, File(...)]) -> dict[str, str]:
-        data = await file.read()
+    async def transcribe_voice(request: Request) -> dict[str, str]:
+        ct = (request.headers.get("content-type") or "").lower()
+        if "application/json" in ct:
+            body = await request.json()
+            raw_b64 = str(body.get("audio_base64") or "")
+            if not raw_b64:
+                raise HTTPException(status_code=400, detail="audio_base64 is required")
+            data = base64.b64decode(raw_b64)
+            mime_type = str(body.get("mime_type") or "audio/webm")
+        else:
+            form = await request.form()
+            upload = form.get("file")
+            if upload is None or not hasattr(upload, "read"):
+                raise HTTPException(status_code=400, detail="file upload is required")
+            data = await upload.read()
+            mime_type = getattr(upload, "content_type", None) or "audio/webm"
         text = await container.chat_uc.transcribe_audio(
             data,
-            mime_type=file.content_type or "audio/webm",
+            mime_type=mime_type,
             language=container.settings.assistant_language,
         )
         return {

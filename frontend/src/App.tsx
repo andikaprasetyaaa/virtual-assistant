@@ -80,6 +80,11 @@ export const App: React.FC = () => {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [voiceCallActive, setVoiceCallActive] = useState(false);
+  const voiceCallActiveRef = useRef(false);
+  const isThinkingRef = useRef(false);
+  const resumeListenTimerRef = useRef<number | null>(null);
+  const beginListeningTurnRef = useRef<() => void>(() => {});
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(() => urlParams.get('drawer') === '1');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -188,8 +193,33 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    isThinkingRef.current = isThinking;
+  }, [isThinking]);
+
+  const scheduleResumeListening = useCallback((delayMs = 420) => {
+    if (resumeListenTimerRef.current !== null) {
+      window.clearTimeout(resumeListenTimerRef.current);
+      resumeListenTimerRef.current = null;
+    }
+    if (!voiceCallActiveRef.current) return;
+    resumeListenTimerRef.current = window.setTimeout(() => {
+      resumeListenTimerRef.current = null;
+      if (voiceCallActiveRef.current && !audioEngine.isPlaying && !isThinkingRef.current) {
+        beginListeningTurnRef.current();
+      }
+    }, delayMs);
+  }, [audioEngine]);
+
+  useEffect(() => {
+    let wasSpeaking = false;
     audioEngine.setCallbacks({
-      onSpeakingChange: setIsSpeaking,
+      onSpeakingChange: (speaking) => {
+        setIsSpeaking(speaking);
+        if (wasSpeaking && !speaking && voiceCallActiveRef.current) {
+          scheduleResumeListening(420);
+        }
+        wasSpeaking = speaking;
+      },
       onAutoplayBlocked: setAutoplayBlocked,
       onError: (msg) => setSubtitle(msg),
     });
@@ -211,7 +241,13 @@ export const App: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [audioEngine, refreshWorkspace, sessionId]);
+    return () => {
+      if (resumeListenTimerRef.current !== null) {
+        window.clearTimeout(resumeListenTimerRef.current);
+      }
+      voiceInput.shutdown();
+    };
+  }, [audioEngine, refreshWorkspace, scheduleResumeListening, sessionId, voiceInput]);
 
   const handleServerEvent = useCallback(
     (ev: ServerCallEvent) => {
@@ -256,11 +292,16 @@ export const App: React.FC = () => {
           },
         ]);
 
+        const speakLine = (ev.spoken_text || ev.display_text || '').trim();
         if (voiceEnabled && ev.audio_base64) {
           void audioEngine.playBase64Audio(
             ev.audio_base64,
             ev.audio_mime_type || 'audio/wav',
           );
+        } else if (voiceEnabled && speakLine) {
+          void audioEngine.speakTextViaApi(speakLine, ev.emotion || 'warm', selectedVoice);
+        } else if (voiceCallActiveRef.current) {
+          scheduleResumeListening(480);
         }
         void refreshWorkspace();
         return;
@@ -309,9 +350,12 @@ export const App: React.FC = () => {
       if (ev.type === 'error' || ev.type === 'transcription_empty') {
         setIsThinking(false);
         setSubtitle(ev.message);
+        if (voiceCallActiveRef.current) {
+          scheduleResumeListening(650);
+        }
       }
     },
-    [audioEngine, refreshWorkspace, selectedVoice, voiceEnabled],
+    [audioEngine, refreshWorkspace, scheduleResumeListening, selectedVoice, voiceEnabled],
   );
 
   const handleServerEventRef = useRef(handleServerEvent);
@@ -356,7 +400,7 @@ export const App: React.FC = () => {
         .chat({
           session_id: sessionId,
           message: text,
-          voice_enabled: voiceEnabled,
+          voice_enabled: false,
           voice_override: selectedVoice,
         })
         .then((res) => {
@@ -381,9 +425,10 @@ export const App: React.FC = () => {
         .catch(() => {
           setIsThinking(false);
           setSubtitle('Koneksi ke Rin sedang tersendat — coba kirim ulang ya.');
+          if (voiceCallActiveRef.current) scheduleResumeListening(900);
         });
     },
-    [audioEngine, selectedVoice, sessionId, voiceEnabled],
+    [audioEngine, scheduleResumeListening, selectedVoice, sessionId, voiceEnabled],
   );
 
   const handleTestVoice = useCallback(() => {
@@ -410,49 +455,81 @@ export const App: React.FC = () => {
     audioEngine.stop();
     socketRef.current?.interrupt();
     setIsThinking(false);
-  }, [audioEngine]);
+    if (voiceCallActiveRef.current) {
+      scheduleResumeListening(250);
+    }
+  }, [audioEngine, scheduleResumeListening]);
+
+  const beginListeningTurn = useCallback(() => {
+    if (!voiceCallActiveRef.current) return;
+    void voiceInput
+      .startUtterance({
+        onInterimText: setInterimSpeech,
+        onStateChange: setIsRecording,
+        onAudioCaptured: (b64, mime) => {
+          setInterimSpeech('Memahami suaramu…');
+          setIsThinking(true);
+          setEmotion('thinking');
+          void apiClient
+            .transcribeAudio({ audio_base64: b64, mime_type: mime })
+            .then(({ text }) => {
+              setInterimSpeech('');
+              const cleaned = (text || '').trim();
+              if (!cleaned) {
+                setIsThinking(false);
+                if (voiceCallActiveRef.current) {
+                  scheduleResumeListening(300);
+                } else {
+                  setSubtitle('Suaramu belum terdengar jelas — coba bicara sedikit lebih dekat ya.');
+                }
+                return;
+              }
+              sendText(cleaned);
+            })
+            .catch(() => {
+              setInterimSpeech('');
+              setIsThinking(false);
+              setSubtitle('Gagal memproses suara — coba ucapkan lagi ya.');
+              if (voiceCallActiveRef.current) scheduleResumeListening(650);
+            });
+        },
+      })
+      .catch(() => {
+        voiceCallActiveRef.current = false;
+        setVoiceCallActive(false);
+        setIsRecording(false);
+        setInterimSpeech('');
+        setSubtitle('Izin mikrofon belum aktif. Izinkan akses mic di browser untuk ngobrol langsung.');
+      });
+  }, [scheduleResumeListening, sendText, voiceInput]);
+
+  beginListeningTurnRef.current = beginListeningTurn;
 
   const handleToggleMic = useCallback(() => {
     audioEngine.unlock();
-    if (isRecording) {
-      voiceInput.stop();
-      setIsRecording(false);
+    if (voiceCallActiveRef.current || isRecording) {
+      if (resumeListenTimerRef.current !== null) {
+        window.clearTimeout(resumeListenTimerRef.current);
+        resumeListenTimerRef.current = null;
+      }
+      const hadMidSentence = voiceInput.hasSpoken;
+      voiceCallActiveRef.current = false;
+      setVoiceCallActive(false);
+      if (hadMidSentence) {
+        voiceInput.finishUtterance();
+      } else {
+        voiceInput.shutdown();
+        setIsRecording(false);
+        setInterimSpeech('');
+      }
       return;
     }
-    audioEngine.stop();
-    const preferNativePcm =
-      health?.voice.stt_provider === 'indonesian_pcm' ||
-      health?.voice.stt_provider === 'lfm3_audio_pcm' ||
-      health?.voice.stt_provider === 'gemini_live_native_pcm';
-    const preferServerStt =
-      !preferNativePcm &&
-      health?.voice.stt_provider !== undefined &&
-      health.voice.stt_provider !== 'none';
 
-    void voiceInput
-      .start({
-        language: health?.language ?? 'id',
-        preferNativePcm,
-        preferServerStt,
-        onInterimText: setInterimSpeech,
-        onFinalText: (text) => {
-          setInterimSpeech('');
-          sendText(text);
-        },
-        onAudioBlob: (b64, mime) => {
-          setInterimSpeech('');
-          socketRef.current?.sendAudioBase64(b64, mime, voiceEnabled, selectedVoice);
-        },
-        onPcmAudio: (pcmB64, sr) => {
-          setInterimSpeech('');
-          socketRef.current?.sendPcmAudio(pcmB64, sr, selectedVoice);
-        },
-        onStateChange: setIsRecording,
-      })
-      .catch(() => {
-        setSubtitle('Izin mikrofon belum aktif. Izinkan akses mic di browser untuk bicara langsung.');
-      });
-  }, [audioEngine, health, isRecording, selectedVoice, sendText, voiceEnabled, voiceInput]);
+    audioEngine.stop();
+    voiceCallActiveRef.current = true;
+    setVoiceCallActive(true);
+    beginListeningTurn();
+  }, [audioEngine, beginListeningTurn, isRecording, voiceInput]);
 
   const handleAuditResult = useCallback(
     (res: TicketAuditResponse) => {
@@ -539,7 +616,7 @@ export const App: React.FC = () => {
         />
 
         <CallControls
-          isRecording={isRecording}
+          isRecording={voiceCallActive || isRecording}
           isSpeaking={isSpeaking}
           isThinking={isThinking}
           voiceEnabled={voiceEnabled}

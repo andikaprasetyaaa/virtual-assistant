@@ -184,4 +184,15 @@ export const apiClient = {
       default_voice: string;
       curated_voices: VoiceOption[];
     }>('/api/v1/voice/voices'),
+
+  transcribeAudio: (payload: {
+    audio_base64?: string;
+    pcm_base64?: string;
+    sample_rate?: number;
+    mime_type?: string;
+  }) =>
+    request<{ text: string }>('/api/v1/voice/transcribe', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

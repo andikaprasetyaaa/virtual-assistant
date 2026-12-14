@@ -1,0 +1,321 @@
+/**
+ * 24/7 Cloudflare Worker Telegram BotFather Webhook Handler.
+ * Supports text chat, voice notes (STT -> Rin AI -> Haerin WAV voice reply),
+ * slash commands (/start, /call, /tasks, /triage, /reminders, /memory),
+ * shared D1 state with the Web Live2D App, and inline Telegram Mini App button.
+ */
+import { runAssistantTurn } from './assistant';
+import { isActive, urgencyScore } from './domain';
+import { GeminiClient, bytesToBase64, haerinVoiceStyle, resolveVoice } from './gemini';
+import { Repo } from './repo';
+import { dailyTriage } from './usecases';
+
+interface TelegramUser {
+  id: number;
+  first_name?: string;
+  username?: string;
+}
+
+interface TelegramChat {
+  id: number;
+  type: string;
+}
+
+interface TelegramVoice {
+  file_id: string;
+  mime_type?: string;
+  duration?: number;
+}
+
+interface TelegramMessage {
+  message_id: number;
+  from?: TelegramUser;
+  chat: TelegramChat;
+  text?: string;
+  caption?: string;
+  voice?: TelegramVoice;
+  audio?: TelegramVoice;
+}
+
+export interface TelegramUpdate {
+  update_id: number;
+  message?: TelegramMessage;
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
+  return diff === 0;
+}
+
+export function verifyTelegramSecret(request: Request, env: Env): boolean {
+  const expected = env.TELEGRAM_WEBHOOK_SECRET?.trim();
+  if (!expected) return true;
+  const got = request.headers.get('X-Telegram-Bot-Api-Secret-Token') ?? '';
+  return timingSafeEqual(got, expected);
+}
+
+async function tgApi(token: string, method: string, payload: Record<string, unknown>): Promise<void> {
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    console.error(JSON.stringify({ message: 'telegram_api_error', method, status: res.status, body: body.slice(0, 240) }));
+  }
+}
+
+async function tgSendAudioWav(
+  token: string,
+  chatId: number,
+  wavBytes: Uint8Array,
+  caption: string,
+): Promise<void> {
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  form.append('title', 'Rin Voice Reply');
+  form.append('performer', 'Rin');
+  if (caption) form.append('caption', caption.slice(0, 950));
+  form.append('audio', new Blob([wavBytes], { type: 'audio/wav' }), 'rin_voice.wav');
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendAudio`, {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    console.error(JSON.stringify({ message: 'telegram_send_audio_error', status: res.status, body: body.slice(0, 240) }));
+  }
+}
+
+async function tgDownloadFile(token: string, fileId: string): Promise<{ base64: string; mimeType: string } | null> {
+  const metaRes = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`);
+  if (!metaRes.ok) return null;
+  const meta = (await metaRes.json()) as { ok: boolean; result?: { file_path?: string } };
+  const filePath = meta.result?.file_path;
+  if (!meta.ok || !filePath) return null;
+
+  const fileRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+  if (!fileRes.ok) return null;
+  const buf = new Uint8Array(await fileRes.arrayBuffer());
+  const mime = filePath.endsWith('.ogg') || filePath.endsWith('.oga')
+    ? 'audio/ogg'
+    : filePath.endsWith('.mp3')
+      ? 'audio/mpeg'
+      : filePath.endsWith('.m4a')
+        ? 'audio/mp4'
+        : filePath.endsWith('.wav')
+          ? 'audio/wav'
+          : 'audio/ogg';
+  return { base64: bytesToBase64(buf), mimeType: mime };
+}
+
+function webAppReplyMarkup(origin: string) {
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: 'Buka Video Call Rin',
+          web_app: { url: origin },
+        },
+      ],
+    ],
+  };
+}
+
+export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, origin: string): Promise<void> {
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  const msg = update.message;
+  if (!token || !msg) return;
+
+  const chatId = msg.chat.id;
+  const allowed = (env.TELEGRAM_CHAT_IDS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (allowed.length > 0 && !allowed.includes(String(chatId))) {
+    await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      text: `Akses ditolak. Chat ID kamu (${chatId}) belum terdaftar di TELEGRAM_ALLOWED_CHAT_IDS.`,
+    });
+    return;
+  }
+
+  const repo = new Repo(env.DB);
+  const chatModel = env.CHAT_MODEL || 'gemini-3.5-flash-lite';
+  const ttsModel = env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
+  const defaultVoice = env.TTS_DEFAULT_VOICE || 'Leda';
+  const assistantName = env.ASSISTANT_NAME || 'Rin';
+  const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Jakarta';
+  const apiKey = env.GOOGLE_API_KEY?.trim();
+  const gemini = apiKey ? new GeminiClient(apiKey) : null;
+  const sessionId = `tg-${chatId}`;
+
+  const rawText = (msg.text || msg.caption || '').trim();
+  const cmd = rawText.startsWith('/') ? rawText.split(/[\s@]/)[0].toLowerCase() : '';
+
+  // 1) Slash Commands
+  if (cmd === '/start' || cmd === '/call' || cmd === '/help') {
+    const firstName = msg.from?.first_name || 'kamu';
+    await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      text:
+        `Hai ${firstName}! Aku ${assistantName}, asisten virtual kamu — aktif 24/7 dan tersinkron langsung dengan Web Live2D.\n\n` +
+        `Kamu bisa:\n` +
+        `• Langsung chat atau kirim voice note untuk ngobrol, catat tugas, atau uji deadline\n` +
+        `• /tasks — lihat daftar ticket & progress\n` +
+        `• /triage — cek prioritas utama hari ini\n` +
+        `• /reminders — lihat pengingat aktif\n` +
+        `• /memory — lihat preferensi tersimpan\n` +
+        `• /call — buka video call Live2D`,
+      reply_markup: webAppReplyMarkup(origin),
+    });
+    return;
+  }
+
+  if (cmd === '/tasks' || cmd === '/tickets') {
+    const active = (await repo.listTickets(true)).filter(isActive).sort((a, b) => urgencyScore(b) - urgencyScore(a));
+    if (active.length === 0) {
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: 'Belum ada ticket aktif. Kirim pesan seperti "Tambah tugas review API besok jam 5 sore" biar aku bantu catat & audit!',
+      });
+      return;
+    }
+    const lines = active.slice(0, 12).map((t) => {
+      const done = t.subtasks.filter((s) => s.is_done).length;
+      const dl = t.deadline ? ` | DL: ${t.deadline.slice(0, 16).replace('T', ' ')}` : '';
+      return `• ${t.code} [${t.priority.toUpperCase()}] ${t.title}${dl} (${done}/${t.subtasks.length} step, risk ${t.risk_score})`;
+    });
+    await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      text: `Daftar Tugas Aktif (${active.length}):\n\n${lines.join('\n')}`,
+      reply_markup: webAppReplyMarkup(origin),
+    });
+    return;
+  }
+
+  if (cmd === '/triage') {
+    const tri = await dailyTriage(repo);
+    const warnings = tri.critical_warnings.length ? `\n\nPeringatan:\n• ${tri.critical_warnings.join('\n• ')}` : '';
+    await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      text: `Triage Hari Ini: ${tri.headline}\n\nLangkah pertama sekarang:\n${tri.recommended_first_action}${warnings}`,
+    });
+    return;
+  }
+
+  if (cmd === '/reminders') {
+    const rems = (await repo.listReminders()).filter((r) => r.status === 'pending' || r.status === 'snoozed');
+    if (rems.length === 0) {
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: 'Belum ada pengingat aktif. Bilang aja misal "Ingatkan aku 30 menit lagi buat cek PR".',
+      });
+      return;
+    }
+    const lines = rems.slice(0, 12).map((r) => `• ${r.title} — ${r.remind_at.slice(0, 16).replace('T', ' ')} UTC\n  ${r.message}`);
+    await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      text: `Reminder Aktif (${rems.length}):\n\n${lines.join('\n')}`,
+    });
+    return;
+  }
+
+  if (cmd === '/memory') {
+    const mems = await repo.listMemories();
+    if (mems.length === 0) {
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: 'Memori jangka panjang masih kosong. Bilang aja misal "Ingat aku fokus deep work jam 9-12 pagi".',
+      });
+      return;
+    }
+    const lines = mems.slice(0, 12).map((m) => `• [${m.category}] ${m.content}`);
+    await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      text: `Memori Tersimpan (${mems.length}):\n\n${lines.join('\n')}`,
+    });
+    return;
+  }
+
+  if (!gemini) {
+    await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      text: 'GOOGLE_API_KEY belum terkonfigurasi di Cloudflare Worker.',
+    });
+    return;
+  }
+
+  // 2) Voice Note or Text Message -> Full Agentic Turn (+ Haerin Voice Reply on voice notes!)
+  const incomingVoice = msg.voice || msg.audio;
+  let userText = rawText;
+  let replyWithVoice = Boolean(incomingVoice) || cmd === '/voice';
+
+  if (cmd === '/voice') {
+    userText = rawText.replace(/^\/voice(@\S+)?\s*/i, '').trim() || 'Sapa aku singkat dan tanya fokusku hari ini';
+  }
+
+  if (incomingVoice) {
+    await tgApi(token, 'sendChatAction', { chat_id: chatId, action: 'record_voice' });
+    const downloaded = await tgDownloadFile(token, incomingVoice.file_id);
+    if (!downloaded) {
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: 'Maaf, voice note-nya gagal aku unduh. Coba kirim ulang ya.',
+      });
+      return;
+    }
+    const transcript = await gemini.transcribeAudio(
+      chatModel,
+      downloaded.base64,
+      incomingVoice.mime_type || downloaded.mimeType,
+    );
+    if (!transcript || /^silence$/i.test(transcript)) {
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: 'Suaramu belum terdengar jelas di voice note tadi — coba rekam sedikit lebih dekat ya.',
+      });
+      return;
+    }
+    userText = transcript;
+  } else {
+    if (!userText) return;
+    await tgApi(token, 'sendChatAction', { chat_id: chatId, action: 'typing' });
+  }
+
+  await repo.addMessage(sessionId, 'user', userText);
+  const turn = await runAssistantTurn(
+    { repo, gemini, model: chatModel, name: assistantName, timezone },
+    sessionId,
+    userText,
+  );
+  await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
+
+  const prefix = incomingVoice ? `Kamu: "${userText}"\n\n` : '';
+  let fullText = `${prefix}${turn.display_text}`;
+  if (turn.critique?.should_pushback && turn.critique.counter_proposals.length > 0) {
+    fullText += `\n\nAudit Kritis (Risk ${turn.critique.risk_score}/100):\n• ${turn.critique.counter_proposals.join('\n• ')}`;
+  }
+
+  await tgApi(token, 'sendMessage', {
+    chat_id: chatId,
+    text: fullText.slice(0, 4000),
+    reply_markup: turn.created_ticket_ids.length > 0 ? webAppReplyMarkup(origin) : undefined,
+  });
+
+  if (replyWithVoice && turn.spoken_text) {
+    try {
+      const voice = resolveVoice(defaultVoice, 'Leda');
+      const wav = await gemini.synthesize(ttsModel, turn.spoken_text.slice(0, 650), voice, haerinVoiceStyle(turn.emotion));
+      await tgSendAudioWav(token, chatId, wav, '');
+    } catch (err) {
+      console.error(JSON.stringify({ message: 'telegram_voice_reply_failed', error: String(err) }));
+    }
+  }
+}

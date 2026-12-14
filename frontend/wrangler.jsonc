@@ -25,12 +25,12 @@
     "ASSISTANT_NAME": "Rin",
     "ASSISTANT_TIMEZONE": "Asia/Jakarta",
     "CHAT_MODEL": "gemini-3.5-flash-lite",
-    "TTS_MODEL": "gemini-3.8-flash-lite-tts",
+    "TTS_MODEL": "gemini-3.8-flash-tts",
     "TTS_DEFAULT_VOICE": "Leda"
   },
   // Secret values never live in this file — set them via `wrangler secret put <NAME>`.
   "secrets": {
-    "required": ["GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS"]
+    "required": ["GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS", "TELEGRAM_WEBHOOK_SECRET"]
   },
   "triggers": {
     // Proactive reminder sweep (Telegram delivery when TELEGRAM_BOT_TOKEN is set).
