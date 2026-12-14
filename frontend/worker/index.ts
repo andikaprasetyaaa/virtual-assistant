@@ -20,6 +20,7 @@ import {
   scanBreakdownNudges,
 } from './usecases';
 import { type TelegramUpdate, handleTelegramUpdate, verifyTelegramSecret } from './telegram';
+import { handleLiveVoiceWebSocket } from './live';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -707,6 +708,11 @@ export default {
 
     if (request.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    const liveMatch = /^\/ws\/live\/([^/]+)$/.exec(url.pathname);
+    if (liveMatch) {
+      return handleLiveVoiceWebSocket(request, env, decodeURIComponent(liveMatch[1]), url, ctx);
     }
 
     const wsMatch = /^\/ws\/call\/([^/]+)$/.exec(url.pathname);

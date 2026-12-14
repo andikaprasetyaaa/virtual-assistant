@@ -46,7 +46,7 @@ const REPLY_SCHEMA = {
     reply: { type: 'STRING', description: 'Jawaban lengkap untuk ditampilkan (Bahasa Indonesia, markdown ringan boleh).' },
     spoken: {
       type: 'STRING',
-      description: 'Versi lisan yang natural & singkat (maks 2-3 kalimat, tanpa markdown/emoji/simbol), seperti teman ngobrol.',
+      description: 'Versi lisan yang sangat singkat & natural (1-2 kalimat maks ~22 kata, tanpa markdown/emoji/simbol) agar langsung enak didengar.',
     },
     emotion: { type: 'STRING', enum: ['neutral', 'happy', 'skeptical', 'thinking', 'concerned', 'proud', 'surprised', 'warm'] },
     animation: { type: 'STRING', enum: ['idle', 'nod', 'shake_head', 'wave', 'tilt', 'lean_in', 'clap'] },

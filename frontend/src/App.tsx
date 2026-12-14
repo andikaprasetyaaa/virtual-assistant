@@ -13,6 +13,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { apiClient } from './services/apiClient';
 import { NaturalAudioEngine, VoiceInputController } from './services/audioEngine';
 import { CallSocketClient, type ServerCallEvent } from './services/callSocket';
+import { LiveVoiceCallClient } from './services/liveVoiceCall';
 import type {
   AvatarAnimation,
   AvatarEmotion,
@@ -53,6 +54,7 @@ export const App: React.FC = () => {
 
   const audioEngine = useMemo(() => new NaturalAudioEngine(), []);
   const voiceInput = useMemo(() => new VoiceInputController(), []);
+  const liveCall = useMemo(() => new LiveVoiceCallClient(), []);
   const sceneRef = useRef<HaerinCustom3DEngine | null>(null);
   const socketRef = useRef<CallSocketClient | null>(null);
 
@@ -86,6 +88,8 @@ export const App: React.FC = () => {
   const resumeListenTimerRef = useRef<number | null>(null);
   const beginListeningTurnRef = useRef<() => void>(() => {});
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const voiceEnabledRef = useRef(true);
+  voiceEnabledRef.current = voiceEnabled;
   const [drawerOpen, setDrawerOpen] = useState(() => urlParams.get('drawer') === '1');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initialCam);
@@ -245,9 +249,10 @@ export const App: React.FC = () => {
       if (resumeListenTimerRef.current !== null) {
         window.clearTimeout(resumeListenTimerRef.current);
       }
+      liveCall.stop();
       voiceInput.shutdown();
     };
-  }, [audioEngine, refreshWorkspace, scheduleResumeListening, sessionId, voiceInput]);
+  }, [audioEngine, liveCall, refreshWorkspace, scheduleResumeListening, sessionId, voiceInput]);
 
   const handleServerEvent = useCallback(
     (ev: ServerCallEvent) => {
@@ -388,6 +393,10 @@ export const App: React.FC = () => {
           created_at: new Date().toISOString(),
         },
       ]);
+      if (liveCall.isReady) {
+        liveCall.sendText(text);
+        return;
+      }
       if (socketRef.current?.isOpen) {
         socketRef.current.sendText(text, voiceEnabled, selectedVoice);
         return;
@@ -428,7 +437,7 @@ export const App: React.FC = () => {
           if (voiceCallActiveRef.current) scheduleResumeListening(900);
         });
     },
-    [audioEngine, scheduleResumeListening, selectedVoice, sessionId, voiceEnabled],
+    [audioEngine, liveCall, scheduleResumeListening, selectedVoice, sessionId, voiceEnabled],
   );
 
   const handleTestVoice = useCallback(() => {
@@ -507,10 +516,21 @@ export const App: React.FC = () => {
 
   const handleToggleMic = useCallback(() => {
     audioEngine.unlock();
-    if (voiceCallActiveRef.current || isRecording) {
+
+    // Stop active Live Voice Call or VAD Voice Call
+    if (liveCall.isActive || voiceCallActiveRef.current || isRecording) {
       if (resumeListenTimerRef.current !== null) {
         window.clearTimeout(resumeListenTimerRef.current);
         resumeListenTimerRef.current = null;
+      }
+      if (liveCall.isActive) {
+        liveCall.stop();
+        audioEngine.clearStreamQueue();
+        voiceCallActiveRef.current = false;
+        setVoiceCallActive(false);
+        setIsRecording(false);
+        setInterimSpeech('');
+        return;
       }
       const hadMidSentence = voiceInput.hasSpoken;
       voiceCallActiveRef.current = false;
@@ -525,11 +545,99 @@ export const App: React.FC = () => {
       return;
     }
 
+    // Start Sub-Second Full-Duplex Gemini Live Voice Call (auto-fallback to VAD if /ws/live unavailable!)
     audioEngine.stop();
-    voiceCallActiveRef.current = true;
     setVoiceCallActive(true);
-    beginListeningTurn();
-  }, [audioEngine, beginListeningTurn, isRecording, voiceInput]);
+    setIsRecording(true);
+    void liveCall
+      .start(sessionId, selectedVoice, {
+        onStatus: (msg) => setInterimSpeech(msg),
+        onReady: () => {
+          setIsRecording(true);
+          window.setTimeout(() => {
+            setInterimSpeech((prev) => (prev.startsWith('Live') ? '' : prev));
+          }, 2600);
+        },
+        onAudioChunk: (pcmB64, rate) => {
+          if (voiceEnabledRef.current) {
+            audioEngine.enqueuePcm16Chunk(pcmB64, rate);
+          }
+        },
+        onUserTranscript: (text) => {
+          if (text) setInterimSpeech(text);
+        },
+        onAssistantTranscript: (text, em) => {
+          setInterimSpeech('');
+          setEmotion(em);
+          if (text) setSubtitle(text);
+        },
+        onInterrupted: () => {
+          audioEngine.clearStreamQueue();
+        },
+        onTurnComplete: ({ userText, assistantText, emotion: em }) => {
+          setInterimSpeech('');
+          setEmotion(em);
+          if (userText || assistantText) {
+            setMessages((prev) => [
+              ...prev,
+              ...(userText
+                ? [
+                    {
+                      id: `u-live-${Date.now()}`,
+                      role: 'user' as const,
+                      content: userText,
+                      created_at: new Date().toISOString(),
+                    },
+                  ]
+                : []),
+              ...(assistantText
+                ? [
+                    {
+                      id: `a-live-${Date.now() + 1}`,
+                      role: 'assistant' as const,
+                      content: assistantText,
+                      emotion: em,
+                      engine_used: 'gemini-4-live',
+                      created_at: new Date().toISOString(),
+                    },
+                  ]
+                : []),
+            ]);
+          }
+        },
+        onWorkspaceUpdated: () => {
+          void refreshWorkspace();
+        },
+        onEnded: () => {
+          setVoiceCallActive(false);
+          setIsRecording(false);
+          setInterimSpeech('');
+        },
+      })
+      .catch((err) => {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (/Permission|NotAllowedError|NotFoundError/i.test(errMsg)) {
+          setVoiceCallActive(false);
+          setIsRecording(false);
+          setInterimSpeech('');
+          setSubtitle('Izin mikrofon belum aktif. Izinkan akses mic di browser untuk ngobrol langsung.');
+          return;
+        }
+        // Fallback seamlessly to VAD voice loop (e.g., local Python backend without /ws/live)
+        voiceCallActiveRef.current = true;
+        beginListeningTurn();
+      });
+  }, [
+    audioEngine,
+    beginListeningTurn,
+    isRecording,
+    liveCall,
+    refreshWorkspace,
+    selectedVoice,
+    sessionId,
+    voiceEnabled,
+    voiceInput,
+  ]);
 
   const handleAuditResult = useCallback(
     (res: TicketAuditResponse) => {

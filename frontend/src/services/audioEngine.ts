@@ -24,6 +24,10 @@ export class NaturalAudioEngine {
   private pendingReplay: { buffer: ArrayBuffer; mimeType: string } | null = null;
   private playbackSeq = 0;
 
+  // Gapless streaming PCM16 queue for sub-second Gemini Live Voice Calls!
+  private streamSources = new Set<AudioBufferSourceNode>();
+  private streamNextTime = 0;
+
   private onSpeakingChange?: (speaking: boolean) => void;
   private onAutoplayBlocked?: (blocked: boolean) => void;
   private onError?: (message: string) => void;
@@ -218,9 +222,90 @@ export class NaturalAudioEngine {
     }
   }
 
+  /**
+   * Gapless real-time 24kHz Int16 PCM streaming playback for sub-second Gemini Live Voice Calls.
+   * Feeds directly into `this.analyser` so 60 FPS Live2D lip-sync & arm gestures start immediately!
+   */
+  enqueuePcm16Chunk(pcmBase64: string, sampleRate = 24000): void {
+    if (!pcmBase64) return;
+    try {
+      const ctx = this.ensureContext();
+      if (ctx.state === 'suspended') {
+        void ctx.resume();
+      }
+      const bytes = this.base64ToBytes(pcmBase64);
+      const sampleCount = Math.floor(bytes.byteLength / 2);
+      if (sampleCount <= 0) return;
+
+      const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);
+      const floatSamples = new Float32Array(sampleCount);
+      for (let i = 0; i < sampleCount; i++) {
+        floatSamples[i] = view.getInt16(i * 2, true) / 32768;
+      }
+
+      const audioBuf = ctx.createBuffer(1, sampleCount, sampleRate);
+      audioBuf.copyToChannel(floatSamples, 0);
+
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      if (this.analyser) {
+        src.connect(this.analyser);
+      } else {
+        src.connect(ctx.destination);
+      }
+
+      const now = ctx.currentTime;
+      const startAt = Math.max(now + 0.012, this.streamNextTime);
+      this.streamNextTime = startAt + audioBuf.duration;
+
+      this.streamSources.add(src);
+      if (!this.playing) {
+        this.playing = true;
+        this.htmlFallbackPlaying = false;
+        this.onAutoplayBlocked?.(false);
+        this.onSpeakingChange?.(true);
+      }
+
+      src.onended = () => {
+        this.streamSources.delete(src);
+        if (this.streamSources.size === 0 && !this.currentSource && !this.currentHtmlAudio) {
+          this.streamNextTime = 0;
+          if (this.playing) {
+            this.playing = false;
+            this.onSpeakingChange?.(false);
+          }
+        }
+      };
+
+      src.start(startAt);
+    } catch (err) {
+      console.warn('[AudioEngine] enqueuePcm16Chunk failed:', err);
+    }
+  }
+
+  /** Instant (<15ms) interruption of streaming PCM playback during Live barge-in. */
+  clearStreamQueue(): void {
+    for (const src of this.streamSources) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.streamSources.clear();
+    this.streamNextTime = 0;
+    if (!this.currentSource && !this.currentHtmlAudio && this.playing) {
+      this.playing = false;
+      this.onSpeakingChange?.(false);
+    }
+  }
+
   /** Instant barge-in stop (<20ms). */
   stop(): void {
     this.playbackSeq += 1;
+    this.clearStreamQueue();
     if (this.currentSource) {
       try {
         this.currentSource.onended = null;

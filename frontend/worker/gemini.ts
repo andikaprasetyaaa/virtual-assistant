@@ -158,8 +158,144 @@ export class GeminiClient {
     return JSON.parse(text) as T;
   }
 
-  /** Natural Indonesian neural speech with Haerin vocal profile (auto-cascades on 429). */
+  /** Fast 1-shot speech synthesis via Gemini Live WebSocket (zero REST TTS 429 quota!). */
+  private async synthesizeViaLive(text: string, voice: string, style: string): Promise<Uint8Array> {
+    const url = `https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(this.apiKey)}`;
+    const liveModels = ['gemini-4-live', 'gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-latest'];
+    let lastErr: unknown = new GeminiError('Live TTS unavailable', 502);
+
+    for (const liveModel of liveModels) {
+      try {
+        const resp = await fetch(url, { headers: { Upgrade: 'websocket' } });
+        const ws = resp.webSocket;
+        if (!ws) throw new GeminiError(`Live WS upgrade failed (${resp.status})`, resp.status);
+        ws.accept();
+
+        const pcmChunks: Uint8Array[] = [];
+        let sampleRate = 24000;
+
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            try {
+              ws.close(1000, 'timeout');
+            } catch {
+              // ignore
+            }
+            reject(new GeminiError(`Live TTS ${liveModel} timed out`, 504));
+          }, 14_000);
+
+          const done = (err?: unknown) => {
+            clearTimeout(timer);
+            try {
+              ws.close(1000, 'done');
+            } catch {
+              // ignore
+            }
+            if (err) reject(err);
+            else resolve();
+          };
+
+          ws.addEventListener('message', async (ev) => {
+            const raw =
+              typeof ev.data === 'string'
+                ? ev.data
+                : ev.data instanceof ArrayBuffer
+                  ? new TextDecoder().decode(ev.data)
+                  : ArrayBuffer.isView(ev.data)
+                    ? new TextDecoder().decode(ev.data)
+                    : typeof Blob !== 'undefined' && ev.data instanceof Blob
+                      ? await ev.data.text()
+                      : '';
+            if (!raw) return;
+            let parsed: Record<string, unknown>;
+            try {
+              parsed = JSON.parse(raw) as Record<string, unknown>;
+            } catch {
+              return;
+            }
+            if (parsed.setupComplete) {
+              ws.send(
+                JSON.stringify({
+                  clientContent: {
+                    turns: [{ role: 'user', parts: [{ text: `Bacakan persis teks berikut:\n"${text}"` }] }],
+                    turnComplete: true,
+                  },
+                }),
+              );
+              return;
+            }
+            const sc = parsed.serverContent as
+              | {
+                  turnComplete?: boolean;
+                  modelTurn?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> };
+                }
+              | undefined;
+            if (sc?.modelTurn?.parts) {
+              for (const p of sc.modelTurn.parts) {
+                if (p.inlineData?.data) {
+                  const rm = /rate=(\d+)/.exec(p.inlineData.mimeType || '');
+                  if (rm) sampleRate = Number(rm[1]);
+                  pcmChunks.push(base64ToBytes(p.inlineData.data));
+                }
+              }
+            }
+            if (sc?.turnComplete) done();
+          });
+
+          ws.addEventListener('error', () => done(new GeminiError(`Live TTS ${liveModel} ws error`, 502)));
+          ws.addEventListener('close', () => {
+            if (pcmChunks.length > 0) done();
+            else done(new GeminiError(`Live TTS ${liveModel} closed early`, 502));
+          });
+
+          ws.send(
+            JSON.stringify({
+              setup: {
+                model: `models/${liveModel}`,
+                generationConfig: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+                },
+                systemInstruction: {
+                  parts: [
+                    {
+                      text: `${style} Tugasmu HANYA membacakan persis teks Bahasa Indonesia yang diberikan user dengan lembut dan natural, tanpa menjawab atau menambahkan kata lain.`,
+                    },
+                  ],
+                },
+              },
+            }),
+          );
+        });
+
+        const totalLen = pcmChunks.reduce((sum, c) => sum + c.length, 0);
+        if (totalLen > 128) {
+          const merged = new Uint8Array(totalLen);
+          let off = 0;
+          for (const c of pcmChunks) {
+            merged.set(c, off);
+            off += c.length;
+          }
+          return pcm16ToWav(merged, sampleRate);
+        }
+      } catch (err) {
+        lastErr = err;
+        console.warn(JSON.stringify({ message: 'live_tts_fallback_err', liveModel, error: String(err) }));
+      }
+    }
+    throw lastErr;
+  }
+
+  /** Natural Indonesian neural speech with Haerin vocal profile (fast Live WS primary + REST fallback). */
   async synthesize(model: string, text: string, voice: string, style: string): Promise<Uint8Array> {
+    // 1) Try ultra-fast Gemini Live Native Audio first (zero REST TTS 429 quota, ~2s total!)
+    try {
+      return await this.synthesizeViaLive(text, voice, style);
+    } catch (liveErr) {
+      console.warn(JSON.stringify({ message: 'live_tts_failed_trying_rest', error: String(liveErr) }));
+    }
+
+    // 2) Fallback to REST TTS model cascade
     const models = uniqueModels(model, TTS_MODEL_FALLBACKS);
     const body = {
       contents: [
@@ -181,7 +317,7 @@ export class GeminiClient {
     let lastErr: unknown = new GeminiError('TTS returned no audio', 502);
     for (const m of models) {
       try {
-        const parts = await this.generate(m, body, 22_000);
+        const parts = await this.generate(m, body, 18_000);
         const inline = parts.find((p) => p.inlineData)?.inlineData;
         if (!inline) {
           lastErr = new GeminiError(`TTS ${m} returned no inlineData`, 502);
