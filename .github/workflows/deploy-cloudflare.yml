@@ -1,4 +1,4 @@
-name: Deploy to Cloudflare Pages
+name: Deploy to Cloudflare
 
 on:
   push:
@@ -20,15 +20,14 @@ jobs:
     name: Verify Backend & Frontend
     uses: ./.github/workflows/ci.yml
 
-  deploy-pages:
-    name: Deploy Frontend to Cloudflare Pages
+  deploy-cloudflare:
+    name: Deploy Frontend to Cloudflare Workers Static Assets
     needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Check Cloudflare credentials
-        id: cf-check
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -55,14 +54,20 @@ jobs:
           npm run typecheck
           npm run build
 
-      - name: Publish to Cloudflare Pages
+      - name: Deploy production (main)
+        if: github.event_name != 'pull_request'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: frontend
-          command: >-
-            pages deploy dist
-            --project-name=${{ vars.CLOUDFLARE_PAGES_PROJECT || 'rin-virtual-assistant' }}
-            --branch=${{ github.head_ref || github.ref_name }}
-            --commit-dirty=true
+          command: deploy
+
+      - name: Upload preview version (Pull Request)
+        if: github.event_name == 'pull_request'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: frontend
+          command: versions upload --preview-alias pr-${{ github.event.pull_request.number }}

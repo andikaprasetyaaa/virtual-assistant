@@ -1,6 +1,8 @@
 #!/usr/bin/env zsh
 set -euo pipefail
 
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
 # Exposes your local RIN FastAPI + VoxCPM2 48kHz MLX backend (port 8000)
 # over encrypted HTTPS via Cloudflare Tunnel so your Cloudflare Pages frontend
 # and Telegram Mini App can connect securely from anywhere.

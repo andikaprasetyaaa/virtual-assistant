@@ -2,7 +2,7 @@ SHELL := /bin/zsh
 PATH := $(HOME)/.local/node/bin:$(HOME)/.local/bin:$(PATH)
 export PATH
 
-.PHONY: dev backend frontend test lint build-frontend typecheck
+.PHONY: dev backend frontend test lint build-frontend typecheck deploy-cloudflare tunnel
 
 dev:
 	./scripts/dev.sh
@@ -24,3 +24,9 @@ typecheck:
 
 build-frontend:
 	cd frontend && npm run build
+
+deploy-cloudflare:
+	cd frontend && npm run cf:deploy
+
+tunnel:
+	./scripts/tunnel_cloudflare.sh
