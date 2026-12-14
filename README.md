@@ -152,6 +152,7 @@ make build-frontend
 - [Clean Architecture & System Design](docs/ARCHITECTURE.md)
 - [Live2D 2.5D Haerin Studio & Natural Voice Guide](docs/AVATAR_VRM_GUIDE.md)
 - [Telegram BotFather & Mini App Setup Guide](docs/TELEGRAM_SETUP.md)
+- [Cloudflare Pages & GitHub Actions CI/CD Guide](docs/CLOUDFLARE_DEPLOY.md)
 
 ---
 

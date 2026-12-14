@@ -1,3 +1,4 @@
+import { apiUrl } from './endpoints';
 import type {
   ConnectorInfo,
   HealthStatus,
@@ -13,7 +14,7 @@ import type {
 } from '../types/assistant';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
   });

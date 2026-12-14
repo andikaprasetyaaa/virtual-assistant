@@ -1,3 +1,4 @@
+import { wsUrl } from './endpoints';
 import type {
   AvatarAnimation,
   AvatarCue,
@@ -63,8 +64,7 @@ export class CallSocketClient {
 
   connect(): void {
     this.closedManually = false;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws/call/${encodeURIComponent(this.sessionId)}`;
+    const url = wsUrl(`/ws/call/${encodeURIComponent(this.sessionId)}`);
 
     try {
       this.ws = new WebSocket(url);

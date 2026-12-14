@@ -22,8 +22,8 @@ dependencies = [
     "apscheduler>=3.10.4",
     "httpx>=0.28.0",
     "python-multipart>=0.0.18",
-    "mlx-vlm>=0.7.11",
-    "mlx-audio>=0.6.10",
+    "mlx-vlm>=0.7.11; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx-audio>=0.6.10; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "soundfile>=0.12.0",
 ]
 

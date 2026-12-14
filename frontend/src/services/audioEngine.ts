@@ -1,3 +1,4 @@
+import { apiUrl } from './endpoints';
 import type { AvatarEmotion, LipSyncFrame } from '../types/assistant';
 
 /**
@@ -184,7 +185,7 @@ export class NaturalAudioEngine {
     if (!cleaned) return;
     this.unlock();
 
-    const resp = await fetch('/api/v1/voice/synthesize', {
+    const resp = await fetch(apiUrl('/api/v1/voice/synthesize'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
