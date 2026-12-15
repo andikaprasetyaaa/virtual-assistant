@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -117,6 +118,10 @@ class TelegramBotAdapter(NotificationChannelPort):
                 logger.info("TelegramBotAdapter standing by (set TELEGRAM_BOT_TOKEN in .env to enable)")
             return
 
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            logger.info("TelegramBotAdapter skipped during pytest to protect active cloud webhook")
+            return
+
         try:
             self._app = Application.builder().token(self._settings.telegram_bot_token).build()
             self._app.add_handler(CommandHandler("start", self._cmd_start))
@@ -138,6 +143,18 @@ class TelegramBotAdapter(NotificationChannelPort):
             )
 
             await self._app.initialize()
+            # Protect active 24/7 cloud webhooks (e.g. Cloudflare Workers) from being wiped by local polling!
+            if os.environ.get("TELEGRAM_FORCE_POLLING", "").lower() not in {"1", "true", "yes"}:
+                wh = await self._app.bot.get_webhook_info()
+                if wh.url:
+                    logger.info(
+                        "Remote Telegram webhook active (%s); skipping local polling (set TELEGRAM_FORCE_POLLING=1 to override)",
+                        wh.url,
+                    )
+                    await self._app.shutdown()
+                    self._app = None
+                    return
+
             await self._app.start()
             if self._app.updater is not None:
                 await self._app.updater.start_polling(drop_pending_updates=True)
