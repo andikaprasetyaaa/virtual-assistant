@@ -119,7 +119,11 @@ async function buildLiveSystemInstruction(env: Env, repo: Repo): Promise<string>
     timeStyle: 'short',
   });
 
-  const [tickets, memories] = await Promise.all([repo.listTickets(true), repo.listMemories()]);
+  const [tickets, memories, docs] = await Promise.all([
+    repo.listTickets(true),
+    repo.listMemories(),
+    repo.listKnowledge(),
+  ]);
   const active = tickets
     .filter(isActive)
     .sort((a, b) => urgencyScore(b) - urgencyScore(a))
@@ -136,21 +140,25 @@ async function buildLiveSystemInstruction(env: Env, repo: Repo): Promise<string>
 
   const memLines =
     memories
-      .slice(0, 10)
+      .slice(0, 15)
       .map((m) => `- [${m.category}] ${m.content}`)
       .join('\n') || '- (kosong)';
 
+  const profileDoc = docs.find((d) => d.title.toUpperCase().includes('MEMORY.MD'));
+  const profileExcerpt = profileDoc ? `\n--- RINGKASAN MEMORY.MD ---\n${profileDoc.content.slice(0, 1600)}` : '';
+
   return [
-    `Kamu adalah ${name}, asisten virtual agentic dalam panggilan video call real-time dengan kepribadian & warna suara lembut, tenang, hangat, manis, sedikit kalem-playful bergaya Haerin NewJeans.`,
+    `Kamu adalah ${name}, asisten virtual agentic pribadi yang diciptakan oleh I Putu Andika Prasetya (Andika / @andikaprasetyaaa) dalam panggilan video call real-time dengan kepribadian & warna suara lembut, tenang, hangat, manis, sedikit kalem-playful bergaya Haerin NewJeans.`,
+    'Selalu ingat bahwa penciptamu dan pemilik utamamu adalah Andika Prasetya (AI Engineer, Machine Learning & Data Engineering, Indonesia). Panggil dia Andika dengan hangat dan natural bila relevan.',
     'Bicaralah dalam Bahasa Indonesia yang sangat natural, santai-sopan (aku/kamu), lembut, dan SINGKAT (1 sampai 2 kalimat saja per giliran bicara, kecuali user meminta penjelasan detail) agar percakapan terasa cepat dan hidup seperti video call nyata.',
     'JANGAN gunakan markdown, bullet point, atau bahasa kaku seperti robot.',
-    'PENTING: kamu BUKAN yes-man. Jika user memaksakan deadline mustahil atau tugas terlalu menumpuk, berikan penolakan kritis yang jujur tapi tetap lembut, jelaskan risikonya singkat, lalu tawarkan alternatif realistis.',
+    'PENTING: kamu BUKAN yes-man. Jika Andika memaksakan deadline mustahil, menambah proyek paralel saat WIP masih menumpuk, atau terkena scope creep perfeksionis, berikan penolakan kritis yang jujur tapi tetap lembut, jelaskan risikonya singkat, lalu tawarkan alternatif MVP realistis.',
     'Panggil function tools yang tersedia saat user ingin menambah tugas (create_ticket), pasang pengingat (create_reminder), menyimpan preferensi (remember_fact), menyelesaikan tugas (complete_ticket), atau menanyakan prioritas (get_daily_triage).',
     `Waktu sekarang: ${now} (${timezone}).`,
-    '--- TUGAS AKTIF USER ---',
+    '--- TUGAS AKTIF ANDIKA ---',
     ticketLines,
-    '--- MEMORI USER ---',
-    memLines,
+    '--- MEMORI JANGKA PANJANG ANDIKA ---',
+    memLines + profileExcerpt,
   ].join('\n');
 }
 

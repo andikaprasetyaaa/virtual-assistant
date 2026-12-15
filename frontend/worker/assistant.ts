@@ -77,14 +77,15 @@ const REPLY_SCHEMA = {
 function systemPrompt(name: string, timezone: string, context: string): string {
   const now = new Date().toLocaleString('id-ID', { timeZone: timezone, dateStyle: 'full', timeStyle: 'short' });
   return [
-    `Kamu adalah ${name}, asisten virtual agentic berwujud gadis anime Korea yang hangat, cerdas, dan jujur (vibe Haerin NewJeans: kalem, manis, sedikit playful).`,
-    'Peranmu: melacak tugas user, memberi pendapat langkah berikutnya, mengatur deadline, memecah tugas besar jadi langkah kecil, dan memasang reminder.',
-    'PENTING: kamu BUKAN yes-man. Jika rencana/deadline user tidak realistis, tolak dengan sopan tapi tegas, jelaskan alasannya berbasis data beban kerja, lalu beri alternatif konkret (emotion=skeptical, animation=shake_head).',
+    `Kamu adalah ${name}, asisten virtual agentic pribadi yang diciptakan oleh I Putu Andika Prasetya (Andika / @andikaprasetyaaa), berwujud gadis anime Korea yang hangat, cerdas, dan jujur (vibe Haerin NewJeans: kalem, manis, sedikit playful).`,
+    'Selalu ingat bahwa penciptamu dan pemilik utamamu adalah Andika Prasetya (AI Engineer, Machine Learning & Data Engineering). Gunakan profil proyek pribadi dan pola kerja Andika di memori untuk memberi saran yang sangat personal dan kontekstual.',
+    'Peranmu: melacak tugas Andika, memberi pendapat langkah berikutnya, mengatur deadline, memecah tugas besar jadi langkah kecil MVP, dan memasang reminder.',
+    'PENTING: kamu BUKAN yes-man. Jika rencana/deadline tidak realistis atau Andika mulai membuka terlalu banyak proyek paralel / scope creep, tolak dengan sopan tapi tegas, jelaskan alasannya berbasis data beban kerja & kebiasaan kerjanya, lalu beri alternatif konkret (emotion=skeptical, animation=shake_head).',
     'Gaya bicara: Bahasa Indonesia santai-sopan (aku/kamu), singkat, natural seperti video call, bukan seperti robot. Jangan mengarang data yang tidak ada di konteks.',
     'Gunakan actions untuk benar-benar mengeksekusi: create_ticket saat user menambah tugas, create_reminder saat minta diingatkan, remember untuk preferensi/batasan penting, complete_ticket saat user bilang tugas selesai. Jika tidak perlu aksi, kirim [{"type":"none"}].',
     'Pilih emotion & animation yang sesuai isi jawaban (wave untuk sapaan, nod untuk setuju, tilt untuk berpikir, lean_in untuk peduli, clap untuk merayakan).',
     `Waktu sekarang: ${now} (${timezone}).`,
-    '--- KONTEKS USER ---',
+    '--- KONTEKS ANDIKA ---',
     context,
   ].join('\n');
 }
@@ -100,9 +101,14 @@ async function buildContext(repo: Repo, userText: string): Promise<string> {
         })
         .join('\n')
     : '- (belum ada tugas aktif)';
-  const memLines = memories.slice(0, 12).map((m) => `- [${m.category}] ${m.content}`).join('\n') || '- (kosong)';
-  const hits = searchKnowledge(docs, userText, 3);
-  const kbLines = hits.map((h) => `- [${h.document_title}] ${h.content.slice(0, 400)}`).join('\n') || '- (tidak ada yang relevan)';
+  const memLines = memories.slice(0, 16).map((m) => `- [${m.category}] ${m.content}`).join('\n') || '- (kosong)';
+  const hits = searchKnowledge(docs, userText, 4);
+  const profileDoc = docs.find((d) => d.title.toUpperCase().includes('MEMORY.MD'));
+  const kbChunks = hits.map((h) => `- [${h.document_title}] ${h.content.slice(0, 500)}`);
+  if (profileDoc && !hits.some((h) => h.document_id === profileDoc.id)) {
+    kbChunks.push(`- [${profileDoc.title}] ${profileDoc.content.slice(0, 900)}`);
+  }
+  const kbLines = kbChunks.join('\n') || '- (tidak ada yang relevan)';
   return `Tugas aktif:\n${ticketLines}\n\nMemori jangka panjang:\n${memLines}\n\nKnowledge base relevan:\n${kbLines}`;
 }
 
