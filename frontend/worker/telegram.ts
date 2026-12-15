@@ -291,7 +291,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
   }
 
   const repo = new Repo(env.DB);
-  const chatModel = env.CHAT_MODEL || 'gemini-3.5-flash-lite';
+  const chatModel = env.CHAT_MODEL || 'gemini-3.1-flash-lite';
   const ttsModel = env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
   const defaultVoice = env.TTS_DEFAULT_VOICE || 'Leda';
   const assistantName = env.ASSISTANT_NAME || 'Rin';

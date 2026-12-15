@@ -146,7 +146,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   }
 
   const repo = new Repo(env.DB);
-  const chatModel = env.CHAT_MODEL || 'gemini-3.5-flash-lite';
+  const chatModel = env.CHAT_MODEL || 'gemini-3.1-flash-lite';
   const ttsModel = env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
   const defaultVoice = env.TTS_DEFAULT_VOICE || 'Leda';
   const assistantName = env.ASSISTANT_NAME || 'Rin';
@@ -602,7 +602,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
   server.accept();
 
   const repo = new Repo(env.DB);
-  const chatModel = env.CHAT_MODEL || 'gemini-3.5-flash-lite';
+  const chatModel = env.CHAT_MODEL || 'gemini-3.1-flash-lite';
   const ttsModel = env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
   const assistantName = env.ASSISTANT_NAME || 'Rin';
   const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Jakarta';
@@ -642,33 +642,40 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
     }
 
     send({ type: 'assistant_thinking', emotion: 'thinking', animation: 'tilt' });
-    await repo.addMessage(sessionId, 'user', userText);
+    try {
+      await repo.addMessage(sessionId, 'user', userText);
 
-    const turn = await runAssistantTurn(
-      { repo, gemini, model: chatModel, name: assistantName, timezone },
-      sessionId,
-      userText,
-    );
-    if (gen !== activeGeneration) return; // Interrupted by barge-in
+      const turn = await runAssistantTurn(
+        { repo, gemini, model: chatModel, name: assistantName, timezone },
+        sessionId,
+        userText,
+      );
+      if (gen !== activeGeneration) return; // Interrupted by barge-in
 
-    await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
+      await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
 
-    // Send reply immediately (~1.2s) without blocking WS or exceeding Cloudflare's 1 MiB WS frame cap;
-    // client streams Haerin WAV directly via POST /api/v1/voice/synthesize!
-    send({
-      type: 'assistant_reply',
-      session_id: sessionId,
-      ...turn,
-      cues: [{ emotion: turn.emotion, animation: turn.animation, position_ratio: 0, intensity: 1 }],
-      audio_base64: null,
-      audio_mime_type: null,
-      tts_provider: ttsModel,
-    });
+      // Send reply immediately (~1.2s) without blocking WS or exceeding Cloudflare's 1 MiB WS frame cap;
+      // client streams Haerin WAV directly via POST /api/v1/voice/synthesize!
+      send({
+        type: 'assistant_reply',
+        session_id: sessionId,
+        ...turn,
+        cues: [{ emotion: turn.emotion, animation: turn.animation, position_ratio: 0, intensity: 1 }],
+        audio_base64: null,
+        audio_mime_type: null,
+        tts_provider: ttsModel,
+      });
+    } catch (err) {
+      console.error(JSON.stringify({ message: 'ws_turn_error', error: String(err) }));
+      if (gen === activeGeneration) {
+        send({ type: 'error', message: 'Koneksi ke Rin sempat tersendat — coba kirim ulang ya.' });
+      }
+    }
   };
 
   server.addEventListener('message', (ev) => {
-    ctx.waitUntil(
-      (async () => {
+    void (async () => {
+      try {
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
@@ -732,8 +739,11 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
             send({ type: 'error', message: 'Gagal mengenali suara. Coba ucapkan lagi ya.' });
           }
         }
-      })(),
-    );
+      } catch (err) {
+        console.error(JSON.stringify({ message: 'ws_message_unhandled', error: String(err) }));
+        send({ type: 'error', message: 'Terjadi gangguan sementara — coba kirim lagi ya.' });
+      }
+    })();
   });
 
   return new Response(null, { status: 101, webSocket: client });

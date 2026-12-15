@@ -6,6 +6,7 @@ const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export interface GeminiPart {
   text?: string;
+  thought?: boolean;
   inlineData?: { mimeType: string; data: string };
 }
 
@@ -68,12 +69,11 @@ export function resolveVoice(requested: string | null | undefined, fallback: str
 }
 
 const CHAT_MODEL_FALLBACKS = [
+  'gemini-3.1-flash-lite',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3-flash-preview',
   'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-3.6-flash',
   'gemini-3.7-flash',
-  'gemini-3.8-flash',
-  'gemini-flash-latest',
 ] as const;
 
 const TTS_MODEL_FALLBACKS = [
@@ -139,7 +139,7 @@ export class GeminiClient {
     throw lastErr;
   }
 
-  /** JSON-mode reasoning call returning the parsed object (auto-cascades on 429). */
+  /** JSON-mode reasoning call returning the parsed object (fast 8.5s per-model cascade). */
   async generateJson<T>(model: string, system: string, contents: GeminiContent[], schema: unknown): Promise<T> {
     const { parts } = await this.generateWithCascade(
       uniqueModels(model, CHAT_MODEL_FALLBACKS),
@@ -152,9 +152,12 @@ export class GeminiClient {
           responseSchema: schema,
         },
       },
-      22_000,
+      8_500,
     );
-    const text = parts.map((p) => p.text ?? '').join('');
+    const text = parts
+      .filter((p) => !p.thought && typeof p.text === 'string')
+      .map((p) => p.text ?? '')
+      .join('');
     return JSON.parse(text) as T;
   }
 

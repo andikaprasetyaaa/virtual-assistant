@@ -6,7 +6,7 @@ interface __BaseEnv_Env {
 	ASSETS: Fetcher;
 	ASSISTANT_NAME: "Rin";
 	ASSISTANT_TIMEZONE: "Asia/Jakarta";
-	CHAT_MODEL: "gemini-3.5-flash-lite";
+	CHAT_MODEL: "gemini-3.1-flash-lite";
 	TTS_MODEL: "gemini-3.8-flash-lite-tts";
 	TTS_DEFAULT_VOICE: "Leda";
 	WEBAPP_ORIGIN?: string;

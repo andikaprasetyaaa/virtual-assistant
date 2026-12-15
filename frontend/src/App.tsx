@@ -88,6 +88,7 @@ export const App: React.FC = () => {
   const [voiceCallActive, setVoiceCallActive] = useState(false);
   const voiceCallActiveRef = useRef(false);
   const isThinkingRef = useRef(false);
+  const chatSeqRef = useRef(0);
   const resumeListenTimerRef = useRef<number | null>(null);
   const beginListeningTurnRef = useRef<() => void>(() => {});
   const [voiceEnabled, setVoiceEnabled] = useState(true);
@@ -552,11 +553,8 @@ export const App: React.FC = () => {
         liveCall.sendText(text);
         return;
       }
-      if (socketRef.current?.isOpen) {
-        socketRef.current.sendText(text, voiceEnabled, selectedVoice);
-        return;
-      }
-      // Graceful REST fallback if WebSocket is reconnecting (e.g., mobile wake from sleep)
+      // Reliable direct HTTP/3 edge chat (immune to stateless WebSocket idle stalls on mobile/Cloudflare!)
+      const mySeq = ++chatSeqRef.current;
       setIsThinking(true);
       setEmotion('thinking');
       setAnimationSignal((s) => ({ anim: 'tilt', seq: s.seq + 1 }));
@@ -568,6 +566,7 @@ export const App: React.FC = () => {
           voice_override: selectedVoice,
         })
         .then((res) => {
+          if (mySeq !== chatSeqRef.current) return; // Interrupted by newer turn or barge-in
           handleServerEventRef.current({
             type: 'assistant_reply',
             session_id: res.session_id,
@@ -587,12 +586,13 @@ export const App: React.FC = () => {
           });
         })
         .catch(() => {
+          if (mySeq !== chatSeqRef.current) return;
           setIsThinking(false);
           setSubtitle('Koneksi ke Rin sedang tersendat — coba kirim ulang ya.');
           if (voiceCallActiveRef.current) scheduleResumeListening(900);
         });
     },
-    [audioEngine, liveCall, scheduleResumeListening, selectedVoice, sessionId, voiceEnabled],
+    [audioEngine, liveCall, scheduleResumeListening, selectedVoice, sessionId],
   );
 
   const handleTestVoice = useCallback(() => {
@@ -616,6 +616,7 @@ export const App: React.FC = () => {
   );
 
   const handleInterrupt = useCallback(() => {
+    chatSeqRef.current += 1;
     audioEngine.stop();
     socketRef.current?.interrupt();
     setIsThinking(false);
