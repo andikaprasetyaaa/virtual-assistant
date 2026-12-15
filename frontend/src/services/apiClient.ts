@@ -121,9 +121,65 @@ export const apiClient = {
     message: string;
     in_minutes?: number;
     remind_at?: string;
+    kind?: string;
     ticket_id?: string | null;
   }) =>
     request<Reminder>('/api/v1/reminders', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getReminder: (id: string) =>
+    request<
+      Reminder & {
+        event?: {
+          type: 'proactive_notification';
+          title: string;
+          message: string;
+          kind: string;
+          emotion: string;
+          ticket_id?: string | null;
+          reminder_id?: string | null;
+          remind_at?: string | null;
+        };
+      }
+    >(`/api/v1/reminders/${encodeURIComponent(id)}`),
+
+  checkAlarms: () =>
+    request<{
+      alarms: Array<{
+        type: 'proactive_notification';
+        title: string;
+        message: string;
+        kind: string;
+        emotion: string;
+        ticket_id?: string | null;
+        reminder_id?: string | null;
+        remind_at?: string | null;
+        is_alarm?: boolean;
+      }>;
+      checked_at: string;
+    }>('/api/v1/alarms/check', { method: 'POST' }),
+
+  triggerTestAlarm: (payload: {
+    title?: string;
+    message?: string;
+    send_telegram?: boolean;
+    ticket_id?: string | null;
+  }) =>
+    request<{
+      alarm: {
+        type: 'proactive_notification';
+        title: string;
+        message: string;
+        kind: string;
+        emotion: string;
+        ticket_id?: string | null;
+        reminder_id?: string | null;
+        remind_at?: string | null;
+      };
+      telegram_sent: number;
+    }>('/api/v1/alarms/test', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

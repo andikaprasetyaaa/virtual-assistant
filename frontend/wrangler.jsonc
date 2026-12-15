@@ -26,15 +26,16 @@
     "ASSISTANT_TIMEZONE": "Asia/Makassar",
     "CHAT_MODEL": "gemini-3.5-flash-lite",
     "TTS_MODEL": "gemini-3.8-flash-tts",
-    "TTS_DEFAULT_VOICE": "Leda"
+    "TTS_DEFAULT_VOICE": "Leda",
+    "WEBAPP_ORIGIN": "https://rin-virtual-assistant.roronoaandikaprasetya.workers.dev"
   },
   // Secret values never live in this file — set them via `wrangler secret put <NAME>`.
   "secrets": {
     "required": ["GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS", "TELEGRAM_WEBHOOK_SECRET"]
   },
   "triggers": {
-    // Proactive reminder sweep (Telegram delivery when TELEGRAM_BOT_TOKEN is set).
-    "crons": ["*/5 * * * *"]
+    // 1-minute precision proactive task deadline & Auto-Call alarm sweep (Web + Telegram).
+    "crons": ["* * * * *"]
   },
   "observability": {
     "enabled": true,

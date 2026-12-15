@@ -27,10 +27,8 @@ frontend/.vite/
 *.tsbuildinfo
 *.log
 
-# Custom private VRM models (keep bundled curated models & VRMA mocap tracked)
+# Custom private VRM models (optional keep README)
 frontend/public/models/*.vrm
-!frontend/public/models/rin_noir.vrm
-!frontend/public/models/rin_y2k.vrm
 
 # OS
 .DS_Store

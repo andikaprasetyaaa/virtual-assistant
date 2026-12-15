@@ -157,7 +157,7 @@ export class CallSocketClient {
     this.stopPing();
     this.pingTimer = window.setInterval(() => {
       this.send({ type: 'ping' });
-    }, 25000);
+    }, 12000);
   }
 
   private stopPing(): void {

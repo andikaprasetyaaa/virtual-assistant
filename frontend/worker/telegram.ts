@@ -7,7 +7,7 @@
 import { runAssistantTurn } from './assistant';
 import { isActive, urgencyScore } from './domain';
 import { GeminiClient, bytesToBase64, haerinVoiceStyle, resolveVoice } from './gemini';
-import { Repo } from './repo';
+import { type ReminderRow, Repo } from './repo';
 import { dailyTriage } from './usecases';
 
 interface TelegramUser {
@@ -37,9 +37,17 @@ interface TelegramMessage {
   audio?: TelegramVoice;
 }
 
+interface TelegramCallbackQuery {
+  id: string;
+  from?: TelegramUser;
+  message?: TelegramMessage;
+  data?: string;
+}
+
 export interface TelegramUpdate {
   update_id: number;
   message?: TelegramMessage;
+  callback_query?: TelegramCallbackQuery;
 }
 
 function timingSafeEqual(a: string, b: string): boolean {
@@ -128,16 +136,152 @@ function webAppReplyMarkup(origin: string) {
   };
 }
 
+/**
+ * Dispatches an interactive Task / Auto-Call Alarm to Telegram with:
+ * 1) One-tap "Angkat Call Rin" Mini App button (?autocall=1&alarm_id=...)
+ * 2) Live Snooze 10m & Selesai callback buttons
+ * 3) Short natural Haerin voice note alarm (non-blocking graceful fallback)
+ */
+export async function sendTelegramAlarm(
+  env: Env,
+  origin: string,
+  r: ReminderRow,
+): Promise<number> {
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  const chatIds = (env.TELEGRAM_CHAT_IDS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!token || chatIds.length === 0) return 0;
+
+  const callUrl = `${origin.replace(/\/$/, '')}/?autocall=1&alarm_id=${encodeURIComponent(r.id)}`;
+  const isUrgent = r.kind === 'deadline_due' || r.kind === 'deadline_soon' || r.kind === 'task_alarm';
+  const header = isUrgent ? `📞 PANGGILAN ALARM RIN\n${r.title}` : `🔔 ${r.title}`;
+  const text = `${header}\n\n${r.message}\n\nKetuk tombol di bawah untuk langsung angkat panggilan suara bersama Rin.`;
+
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        {
+          text: '📞 Angkat Call Rin',
+          web_app: { url: callUrl },
+        },
+      ],
+      [
+        { text: '⏰ Snooze 10m', callback_data: `alarm_snooze:${r.id}:10` },
+        { text: '✅ Selesai', callback_data: `alarm_done:${r.id}` },
+      ],
+    ],
+  };
+
+  // Pre-synthesize one short Haerin voice alarm audio (best-effort)
+  let wavBytes: Uint8Array | null = null;
+  const apiKey = env.GOOGLE_API_KEY?.trim();
+  if (apiKey) {
+    try {
+      const gemini = new GeminiClient(apiKey);
+      const spokenLine = `Halo Andika! ${r.title}. ${r.message}`.slice(0, 260);
+      wavBytes = await gemini.synthesize(
+        env.TTS_MODEL || 'gemini-3.8-flash-tts',
+        spokenLine,
+        resolveVoice(env.TTS_DEFAULT_VOICE, 'Leda'),
+        haerinVoiceStyle(isUrgent ? 'concerned' : 'warm'),
+      );
+    } catch (err) {
+      console.error(JSON.stringify({ message: 'telegram_alarm_voice_skipped', error: String(err) }));
+    }
+  }
+
+  let delivered = 0;
+  for (const chatId of chatIds) {
+    try {
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text,
+        reply_markup: replyMarkup,
+      });
+      delivered += 1;
+      if (wavBytes) {
+        await tgSendAudioWav(token, Number(chatId), wavBytes, '');
+      }
+    } catch (err) {
+      console.error(JSON.stringify({ message: 'telegram_alarm_send_failed', chatId, error: String(err) }));
+    }
+  }
+  return delivered;
+}
+
 export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, origin: string): Promise<void> {
   const token = env.TELEGRAM_BOT_TOKEN?.trim();
-  const msg = update.message;
-  if (!token || !msg) return;
+  if (!token) return;
 
-  const chatId = msg.chat.id;
   const allowed = (env.TELEGRAM_CHAT_IDS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+
+  // 0) Inline Alarm Button Callbacks (Snooze 10m / Selesai)
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const chatId = cq.message?.chat.id ?? cq.from?.id;
+    if (!chatId || (allowed.length > 0 && !allowed.includes(String(chatId)))) {
+      await tgApi(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'Akses ditolak.' });
+      return;
+    }
+    const data = cq.data || '';
+    const repo = new Repo(env.DB);
+
+    if (data.startsWith('alarm_snooze:')) {
+      const [, remId, minsRaw] = data.split(':');
+      const mins = Math.max(1, Number(minsRaw) || 10);
+      if (remId) await repo.snoozeReminder(remId, mins);
+      await tgApi(token, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: `Alarm di-snooze ${mins} menit (Web & Telegram)!`,
+      });
+      if (cq.message) {
+        await tgApi(token, 'editMessageReplyMarkup', {
+          chat_id: chatId,
+          message_id: cq.message.message_id,
+          reply_markup: { inline_keyboard: [] },
+        });
+      }
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: `⏰ Sip! Alarm sudah aku tunda ${mins} menit lagi — nanti aku panggil lagi ya.`,
+      });
+      return;
+    }
+
+    if (data.startsWith('alarm_done:')) {
+      const [, remId] = data.split(':');
+      if (remId) await repo.completeReminder(remId);
+      await tgApi(token, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: 'Alarm ditandai selesai!',
+      });
+      if (cq.message) {
+        await tgApi(token, 'editMessageReplyMarkup', {
+          chat_id: chatId,
+          message_id: cq.message.message_id,
+          reply_markup: { inline_keyboard: [] },
+        });
+      }
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: '✅ Mantap, alarm sudah selesai. Fokus lanjut ke langkah berikutnya ya!',
+      });
+      return;
+    }
+
+    await tgApi(token, 'answerCallbackQuery', { callback_query_id: cq.id });
+    return;
+  }
+
+  const msg = update.message;
+  if (!msg) return;
+
+  const chatId = msg.chat.id;
   if (allowed.length > 0 && !allowed.includes(String(chatId))) {
     await tgApi(token, 'sendMessage', {
       chat_id: chatId,
@@ -170,9 +314,37 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
         `• Langsung chat atau kirim voice note untuk ngobrol, catat tugas, atau uji deadline\n` +
         `• /tasks — lihat daftar ticket & progress\n` +
         `• /triage — cek prioritas utama hari ini\n` +
-        `• /reminders — lihat pengingat aktif\n` +
+        `• /reminders — lihat pengingat & alarm aktif\n` +
+        `• /alarm <menit> <pesan> — pasang alarm Auto-Call cepat (mis. /alarm 5 Cek deploy)\n` +
         `• /memory — lihat preferensi tersimpan\n` +
         `• /call — buka video call Live2D`,
+      reply_markup: webAppReplyMarkup(origin),
+    });
+    return;
+  }
+
+  if (cmd === '/alarm') {
+    const rest = rawText.replace(/^\/alarm(@\S+)?\s*/i, '').trim();
+    const m = /^(\d+)\s*(.*)$/.exec(rest);
+    if (!m) {
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: 'Format: /alarm <menit> <pesan>\nContoh: /alarm 5 Review PR backend',
+      });
+      return;
+    }
+    const mins = Math.max(1, Math.min(60 * 24 * 7, Number(m[1])));
+    const label = (m[2] || 'Alarm Fokus Tugas').trim();
+    const remindAt = new Date(Date.now() + mins * 60_000).toISOString();
+    await repo.createReminder({
+      title: `Alarm · ${label.slice(0, 80)}`,
+      message: `Waktunya "${label}"! Angkat panggilan untuk langsung mulai bersama Rin.`,
+      remindAt,
+      kind: 'task_alarm',
+    });
+    await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      text: `⏰ Alarm Auto-Call terpasang ${mins} menit lagi untuk: "${label}"\nNanti Rin akan langsung menelepon di Web & mengirim alarm ke Telegram!`,
       reply_markup: webAppReplyMarkup(origin),
     });
     return;

@@ -1220,10 +1220,6 @@ export class HaerinCustom3DEngine {
     }
   }
 
-  async loadCustomFile(file: File): Promise<void> {
-    return this.loadCustomGlbFile(file);
-  }
-
   async loadCustomGlbFile(file: File): Promise<void> {
     // Supports dropping any custom portrait image (.png/.jpg/.webp) to animate live!
     if (!/\.(png|jpe?g|webp)$/i.test(file.name)) {

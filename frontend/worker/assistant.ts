@@ -24,6 +24,7 @@ interface ModelAction {
   description?: string;
   priority?: string;
   deadline_iso?: string;
+  remind_at_iso?: string;
   estimated_minutes?: number;
   in_minutes?: number;
   message?: string;
@@ -59,9 +60,10 @@ const REPLY_SCHEMA = {
           title: { type: 'STRING' },
           description: { type: 'STRING' },
           priority: { type: 'STRING', enum: ['low', 'medium', 'high', 'critical'] },
-          deadline_iso: { type: 'STRING', description: 'ISO-8601 dengan offset, mis. 2026-12-15T21:00:00+07:00' },
+          deadline_iso: { type: 'STRING', description: 'ISO-8601 with timezone offset, e.g. 2026-12-15T21:00:00+08:00' },
+          remind_at_iso: { type: 'STRING', description: 'Exact alarm/reminder ISO-8601 timestamp with timezone offset (for specific clock times)' },
           estimated_minutes: { type: 'INTEGER' },
-          in_minutes: { type: 'INTEGER' },
+          in_minutes: { type: 'INTEGER', description: 'Relative minutes from now for an alarm/reminder (e.g. 5, 15, 30)' },
           message: { type: 'STRING' },
           memory: { type: 'STRING' },
           memory_category: { type: 'STRING', enum: ['preference', 'constraint', 'goal', 'habit', 'decision', 'fact'] },
@@ -82,7 +84,7 @@ function systemPrompt(name: string, timezone: string, context: string): string {
     'Your role: track Andika’s tasks, recommend concrete next steps, manage deadlines, break oversized tasks into small MVP steps, and schedule reminders.',
     'CRITICAL THINKING: Never be a yes-man. If a deadline is unrealistic or parallel WIP/scope creep is piling up, push back politely and firmly based on workload data and working habits, and offer concrete alternatives (emotion=skeptical, animation=shake_head).',
     'Keep tone natural, concise, and conversational like a close thinking partner on a video call—never robotic, and never invent facts outside context.',
-    'Use actions to actually execute: create_ticket when adding a task, create_reminder when asked to remind, remember for preferences/constraints, complete_ticket when finishing a task. If no action is needed, return [{"type":"none"}].',
+    'Use actions to actually execute: create_ticket when adding a task, create_reminder when asked to set an alarm/auto-call/reminder (supports either remind_at_iso for exact clock times or in_minutes for countdowns — Rin will automatically ring on Web Auto-Call & Telegram!), remember for preferences/constraints, complete_ticket when finishing a task. If no action is needed, return [{"type":"none"}].',
     'Choose emotion & animation matching your response (wave for greeting, nod for agreement, tilt for thinking, lean_in for care, clap for celebration).',
     `Current time: ${now} (${timezone}).`,
     '--- CONTEXT ---',
@@ -197,14 +199,19 @@ export async function runAssistantTurn(
           }
         }
       } else if (action.type === 'create_reminder') {
-        const mins = Math.max(1, Math.min(60 * 24 * 30, action.in_minutes ?? 30));
+        const hasExact = action.remind_at_iso && Number.isFinite(Date.parse(action.remind_at_iso));
+        const mins = Math.max(1, Math.min(60 * 24 * 30, action.in_minutes ?? 15));
+        const remindAt = hasExact
+          ? new Date(action.remind_at_iso!).toISOString()
+          : new Date(Date.now() + mins * 60_000).toISOString();
         const r = await repo.createReminder({
-          title: (action.title ?? 'Reminder dari Rin').slice(0, 120),
+          title: (action.title ?? 'Alarm Tugas dari Rin').slice(0, 120),
           message: (action.message ?? action.title ?? 'Waktunya cek tugas kamu!').slice(0, 500),
-          remindAt: new Date(Date.now() + mins * 60_000).toISOString(),
+          remindAt,
+          kind: 'task_alarm',
         });
         reminders.push(r.id);
-        trace.push(`schedule_reminder:+${mins}m`);
+        trace.push(hasExact ? `schedule_alarm:${remindAt}` : `schedule_alarm:+${mins}m`);
       } else if (action.type === 'remember' && action.memory) {
         await repo.addMemory(action.memory.slice(0, 500), action.memory_category ?? 'fact', 4, 'chat');
         trace.push('save_memory');

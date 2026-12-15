@@ -13,8 +13,6 @@
     "cf:dry-run": "npm run build && wrangler deploy --dry-run"
   },
   "dependencies": {
-    "@pixiv/three-vrm": "^3.6.1",
-    "@pixiv/three-vrm-animation": "^3.6.1",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

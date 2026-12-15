@@ -39,6 +39,12 @@ interface CockpitDrawerProps {
   skills: SkillInfo[];
   connectors: ConnectorInfo[];
   health: HealthStatus | null;
+  autoCallEnabled: boolean;
+  notificationPermission: NotificationPermission | 'unsupported';
+  onToggleAutoCall: () => void;
+  onRequestNotifications: () => void;
+  onTriggerTestCall: () => void;
+  onTriggerTestTelegram: () => Promise<void>;
   onQuickPrompt: (prompt: string) => void;
   onReplayMessage: (text: string, emotion?: ChatMessage['emotion']) => void;
   onRefreshAll: () => void;
@@ -63,6 +69,12 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
   skills,
   connectors,
   health,
+  autoCallEnabled,
+  notificationPermission,
+  onToggleAutoCall,
+  onRequestNotifications,
+  onTriggerTestCall,
+  onTriggerTestTelegram,
   onQuickPrompt,
   onReplayMessage,
   onRefreshAll,
@@ -253,7 +265,17 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
         )}
 
         {tab === 'reminders' && (
-          <RemindersPanel reminders={reminders} onRefresh={onRefreshAll} />
+          <RemindersPanel
+            reminders={reminders}
+            tickets={tickets}
+            autoCallEnabled={autoCallEnabled}
+            notificationPermission={notificationPermission}
+            onToggleAutoCall={onToggleAutoCall}
+            onRequestNotifications={onRequestNotifications}
+            onTriggerTestCall={onTriggerTestCall}
+            onTriggerTestTelegram={onTriggerTestTelegram}
+            onRefresh={onRefreshAll}
+          />
         )}
 
         {tab === 'brain' && (

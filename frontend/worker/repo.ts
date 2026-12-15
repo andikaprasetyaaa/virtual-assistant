@@ -223,20 +223,26 @@ export class Repo {
     return results;
   }
 
+  async getReminder(id: string): Promise<ReminderRow | null> {
+    return (await this.db.prepare('SELECT * FROM reminders WHERE id = ?1 LIMIT 1').bind(id).first<ReminderRow>()) ?? null;
+  }
+
   async createReminder(input: {
     title: string;
     message: string;
     remindAt: string;
     kind?: string;
     ticketId?: string | null;
+    channelTargets?: string[];
   }): Promise<ReminderRow> {
     const id = newId();
+    const channels = JSON.stringify(input.channelTargets ?? ['web', 'telegram']);
     await this.db
       .prepare(
         `INSERT INTO reminders (id, ticket_id, title, message, remind_at, kind, status, channel_targets, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', '["web","telegram"]', ?7)`,
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)`,
       )
-      .bind(id, input.ticketId ?? null, input.title, input.message, input.remindAt, input.kind ?? 'custom', nowIso())
+      .bind(id, input.ticketId ?? null, input.title, input.message, input.remindAt, input.kind ?? 'custom', channels, nowIso())
       .run();
     return (await this.db.prepare('SELECT * FROM reminders WHERE id = ?1').bind(id).first<ReminderRow>())!;
   }
@@ -244,7 +250,11 @@ export class Repo {
   async snoozeReminder(id: string, minutes: number): Promise<ReminderRow | null> {
     const at = new Date(Date.now() + minutes * 60_000).toISOString();
     await this.db
-      .prepare("UPDATE reminders SET remind_at = ?2, status = 'snoozed', sent_at = NULL WHERE id = ?1")
+      .prepare(
+        `UPDATE reminders
+         SET remind_at = ?2, status = 'snoozed', sent_at = NULL, channel_targets = '["web","telegram"]'
+         WHERE id = ?1`,
+      )
       .bind(id, at)
       .run();
     return this.db.prepare('SELECT * FROM reminders WHERE id = ?1').bind(id).first<ReminderRow>();
@@ -280,11 +290,15 @@ export class Repo {
   }
 
   async hasPendingNudge(ticketId: string): Promise<boolean> {
+    return this.hasAlarmForTicket(ticketId, 'breakdown_nudge');
+  }
+
+  async hasAlarmForTicket(ticketId: string, kind: string): Promise<boolean> {
     const row = await this.db
       .prepare(
-        "SELECT id FROM reminders WHERE ticket_id = ?1 AND kind = 'breakdown_nudge' AND status IN ('pending','snoozed','sent') LIMIT 1",
+        "SELECT id FROM reminders WHERE ticket_id = ?1 AND kind = ?2 AND status IN ('pending','snoozed','sent','completed') LIMIT 1",
       )
-      .bind(ticketId)
+      .bind(ticketId, kind)
       .first();
     return !!row;
   }

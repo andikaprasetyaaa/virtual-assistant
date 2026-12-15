@@ -1,17 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  getStyleMode,
-  isAvatarStyleId,
-  type AvatarEngineController,
-  type AvatarStyleId,
-  type AvatarStyleMeta,
-  type StudioLightMode,
-} from './avatar/types';
+import type {
+  HaerinCustom3DEngine,
+  HaerinStyleId,
+  HaerinStyleMeta,
+  StudioLightMode,
+} from './avatar/HaerinCustom3DEngine';
 import { AvatarStage } from './components/AvatarStage';
 import { CallControls } from './components/CallControls';
 import { CockpitDrawer } from './components/CockpitDrawer';
+import { IncomingCallOverlay, type IncomingAlarmData } from './components/IncomingCallOverlay';
 import { ProactiveToastStack } from './components/ProactiveToastStack';
 import { SettingsModal } from './components/SettingsModal';
+import { AlarmEngine } from './services/alarmEngine';
 import { apiClient } from './services/apiClient';
 import { NaturalAudioEngine, VoiceInputController } from './services/audioEngine';
 import { CallSocketClient, type ServerCallEvent } from './services/callSocket';
@@ -55,20 +55,19 @@ export const App: React.FC = () => {
   }, []);
 
   const audioEngine = useMemo(() => new NaturalAudioEngine(), []);
+  const alarmEngine = useMemo(() => new AlarmEngine(), []);
   const voiceInput = useMemo(() => new VoiceInputController(), []);
   const liveCall = useMemo(() => new LiveVoiceCallClient(), []);
-  const sceneRef = useRef<AvatarEngineController | null>(null);
+  const sceneRef = useRef<HaerinCustom3DEngine | null>(null);
   const socketRef = useRef<CallSocketClient | null>(null);
 
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
-  const initialStyle = useMemo<AvatarStyleId>(() => {
+  const initialStyle = useMemo<HaerinStyleId>(() => {
     const s = urlParams.get('style');
-    if (isAvatarStyleId(s)) {
+    if (s === 'haerin_star' || s === 'haerin_beanie' || s === 'haerin_chic' || s === 'haerin_cozy') {
       return s;
     }
-    const mode = urlParams.get('mode');
-    if (mode === '2d') return 'haerin_star';
-    return 'vrm_noir';
+    return 'haerin_star';
   }, [urlParams]);
   const initialCam = useMemo<CameraPreset>(() => {
     const c = urlParams.get('cam');
@@ -97,8 +96,7 @@ export const App: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState(() => urlParams.get('drawer') === '1');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initialCam);
-  const [activeStyleId, setActiveStyleId] = useState<AvatarStyleId>(initialStyle);
-  const [pendingCustomFile, setPendingCustomFile] = useState<{ file: File; seq: number } | null>(null);
+  const [activeStyleId, setActiveStyleId] = useState<HaerinStyleId>(initialStyle);
   const [lightMode, setLightMode] = useState<StudioLightMode>(initialLight);
   const [zenMode, setZenMode] = useState(() => urlParams.get('zen') === '1');
 
@@ -121,6 +119,32 @@ export const App: React.FC = () => {
   const [docs, setDocs] = useState<KnowledgeDoc[]>([]);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
+  const [autoCallEnabled, setAutoCallEnabled] = useState<boolean>(() => {
+    const saved = window.localStorage.getItem('rin_autocall_enabled');
+    return saved === null ? true : saved === '1';
+  });
+  const autoCallEnabledRef = useRef(autoCallEnabled);
+  autoCallEnabledRef.current = autoCallEnabled;
+  const [incomingAlarm, setIncomingAlarm] = useState<IncomingAlarmData | null>(() => {
+    if (urlParams.get('demo_ui') === 'call') {
+      return {
+        id: 'demo-call-1',
+        title: 'Alarm Deadline · RIN-001',
+        message: 'Deadline review API tinggal 15 menit lagi! Angkat panggilan ini biar kita pastikan semua beres.',
+        kind: 'deadline_soon',
+        emotion: 'concerned',
+        ticket_id: null,
+        reminder_id: null,
+      };
+    }
+    return null;
+  });
+  const [ringtoneMutedByBrowser, setRingtoneMutedByBrowser] = useState(false);
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => alarmEngine.getNotificationPermission());
+  const seenAlarmIdsRef = useRef<Set<string>>(new Set());
+
   const [alerts, setAlerts] = useState<ProactiveAlert[]>(() => {
     if (urlParams.get('demo_ui') === 'notif') {
       return [
@@ -141,7 +165,13 @@ export const App: React.FC = () => {
   const sampleLipSync = useCallback(() => audioEngine.sampleLipSync(), [audioEngine]);
 
   useEffect(() => {
-    const unlockOnce = () => audioEngine.unlock();
+    const unlockOnce = () => {
+      audioEngine.unlock();
+      alarmEngine.unlock();
+      if (!alarmEngine.isAudioBlocked) {
+        setRingtoneMutedByBrowser(false);
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -159,7 +189,7 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', unlockOnce);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [audioEngine]);
+  }, [alarmEngine, audioEngine]);
 
   const refreshWorkspace = useCallback(async () => {
     try {
@@ -254,10 +284,159 @@ export const App: React.FC = () => {
       if (resumeListenTimerRef.current !== null) {
         window.clearTimeout(resumeListenTimerRef.current);
       }
+      alarmEngine.stopRinging();
       liveCall.stop();
       voiceInput.shutdown();
     };
-  }, [audioEngine, liveCall, refreshWorkspace, scheduleResumeListening, sessionId, voiceInput]);
+  }, [alarmEngine, audioEngine, liveCall, refreshWorkspace, scheduleResumeListening, sessionId, voiceInput]);
+
+  const receiveAlarmEvent = useCallback(
+    (
+      ev: {
+        title: string;
+        message: string;
+        kind: string;
+        emotion?: string;
+        ticket_id?: string | null;
+        reminder_id?: string | null;
+        remind_at?: string | null;
+      },
+      opts?: { forceOverlay?: boolean },
+    ) => {
+      const dedupeKey = ev.reminder_id || `${ev.title}:${ev.message}`;
+      if (!opts?.forceOverlay && seenAlarmIdsRef.current.has(dedupeKey)) return;
+      seenAlarmIdsRef.current.add(dedupeKey);
+
+      const em = (ev.emotion || 'concerned') as AvatarEmotion;
+      const alertId = `alert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setEmotion(em);
+      setAnimationSignal((s) => ({ anim: 'lean_in', seq: s.seq + 1 }));
+      setSubtitle(`${ev.title}: ${ev.message}`);
+
+      setAlerts((prev) => [
+        {
+          id: alertId,
+          title: ev.title,
+          message: ev.message,
+          kind: ev.kind,
+          emotion: em,
+          ticket_id: ev.ticket_id,
+          reminder_id: ev.reminder_id,
+        },
+        ...prev.slice(0, 3),
+      ]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: alertId,
+          role: 'proactive',
+          content: `${ev.title}\n${ev.message}`,
+          emotion: em,
+          created_at: new Date().toISOString(),
+        },
+      ]);
+
+      alarmEngine.notifyOs(ev.title, ev.message, dedupeKey);
+
+      if (opts?.forceOverlay || autoCallEnabledRef.current) {
+        audioEngine.stop();
+        setIncomingAlarm({
+          id: alertId,
+          title: ev.title,
+          message: ev.message,
+          kind: ev.kind,
+          emotion: em,
+          ticket_id: ev.ticket_id,
+          reminder_id: ev.reminder_id,
+          remind_at: ev.remind_at,
+        });
+        alarmEngine.startRinging((blocked) => setRingtoneMutedByBrowser(blocked));
+      } else if (voiceEnabledRef.current) {
+        void audioEngine.speakTextViaApi(`${ev.title}. ${ev.message}`, em, selectedVoice);
+      }
+
+      void refreshWorkspace();
+    },
+    [alarmEngine, audioEngine, refreshWorkspace, selectedVoice],
+  );
+
+  // Triple-redundant real-time alarm poller (mount + every 15s + tab focus)
+  const pollEdgeAlarms = useCallback(async () => {
+    try {
+      const res = await apiClient.checkAlarms();
+      for (const alarm of res.alarms) {
+        receiveAlarmEvent(alarm);
+      }
+    } catch {
+      // Offline or local backend without /api/v1/alarms/check
+    }
+  }, [receiveAlarmEvent]);
+
+  useEffect(() => {
+    void pollEdgeAlarms();
+    const timer = window.setInterval(() => {
+      void pollEdgeAlarms();
+    }, 15_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void pollEdgeAlarms();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [pollEdgeAlarms]);
+
+  // Exact-second client timer for the soonest upcoming pending/snoozed reminder
+  useEffect(() => {
+    const upcoming = reminders
+      .filter((r) => r.status === 'pending' || r.status === 'snoozed')
+      .map((r) => ({ r, ms: Date.parse(r.remind_at) }))
+      .filter((x) => Number.isFinite(x.ms))
+      .sort((a, b) => a.ms - b.ms)[0];
+    if (!upcoming) return;
+    const delayMs = upcoming.ms - Date.now();
+    if (delayMs <= 0) {
+      void pollEdgeAlarms();
+      return;
+    }
+    if (delayMs > 60 * 60_000) return; // Poll will pick it up later
+    const t = window.setTimeout(() => {
+      void pollEdgeAlarms();
+    }, delayMs + 250);
+    return () => window.clearTimeout(t);
+  }, [reminders, pollEdgeAlarms]);
+
+  // Handle Telegram "Angkat Call Rin" deep-link (?autocall=1&alarm_id=...)
+  useEffect(() => {
+    if (urlParams.get('autocall') !== '1') return;
+    const alarmId = urlParams.get('alarm_id');
+    if (alarmId) {
+      void apiClient
+        .getReminder(alarmId)
+        .then((rem) => {
+          receiveAlarmEvent(
+            rem.event || {
+              title: rem.title,
+              message: rem.message,
+              kind: rem.kind,
+              emotion: 'concerned',
+              ticket_id: rem.ticket_id,
+              reminder_id: rem.id,
+              remind_at: rem.remind_at,
+            },
+            { forceOverlay: true },
+          );
+        })
+        .catch(() => {
+          void pollEdgeAlarms();
+        });
+    } else {
+      void pollEdgeAlarms();
+    }
+  }, [pollEdgeAlarms, receiveAlarmEvent, urlParams]);
 
   const handleServerEvent = useCallback(
     (ev: ServerCallEvent) => {
@@ -318,36 +497,7 @@ export const App: React.FC = () => {
       }
 
       if (ev.type === 'proactive_notification') {
-        setEmotion(ev.emotion || 'concerned');
-        setAnimationSignal((s) => ({ anim: 'lean_in', seq: s.seq + 1 }));
-        setSubtitle(`${ev.title}: ${ev.message}`);
-        if (voiceEnabled) {
-          void audioEngine.speakTextViaApi(ev.message, ev.emotion || 'warm', selectedVoice);
-        }
-        const alertId = `alert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        setAlerts((prev) => [
-          {
-            id: alertId,
-            title: ev.title,
-            message: ev.message,
-            kind: ev.kind,
-            emotion: ev.emotion,
-            ticket_id: ev.ticket_id,
-            reminder_id: ev.reminder_id,
-          },
-          ...prev.slice(0, 3),
-        ]);
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: alertId,
-            role: 'proactive',
-            content: `${ev.title}\n${ev.message}`,
-            emotion: ev.emotion,
-            created_at: new Date().toISOString(),
-          },
-        ]);
-        void refreshWorkspace();
+        receiveAlarmEvent(ev);
         return;
       }
 
@@ -365,7 +515,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [audioEngine, refreshWorkspace, scheduleResumeListening, selectedVoice, voiceEnabled],
+    [audioEngine, receiveAlarmEvent, refreshWorkspace, scheduleResumeListening, selectedVoice, voiceEnabled],
   );
 
   const handleServerEventRef = useRef(handleServerEvent);
@@ -519,6 +669,119 @@ export const App: React.FC = () => {
 
   beginListeningTurnRef.current = beginListeningTurn;
 
+  const startLiveVoiceCall = useCallback(
+    (opts?: {
+      initialPrompt?: string;
+      fallbackSpokenText?: string;
+      fallbackEmotion?: AvatarEmotion;
+    }) => {
+      audioEngine.unlock();
+      alarmEngine.stopRinging();
+      audioEngine.stop();
+      setVoiceCallActive(true);
+      setIsRecording(true);
+      void liveCall
+        .start(sessionId, selectedVoice, {
+          onStatus: (msg) => setInterimSpeech(msg),
+          onReady: () => {
+            setIsRecording(true);
+            if (opts?.initialPrompt) {
+              liveCall.sendText(opts.initialPrompt);
+            }
+            window.setTimeout(() => {
+              setInterimSpeech((prev) => (prev.startsWith('Live') ? '' : prev));
+            }, 2600);
+          },
+          onAudioChunk: (pcmB64, rate) => {
+            if (voiceEnabledRef.current) {
+              audioEngine.enqueuePcm16Chunk(pcmB64, rate);
+            }
+          },
+          onUserTranscript: (text) => {
+            if (text) setInterimSpeech(text);
+          },
+          onAssistantTranscript: (text, em) => {
+            setInterimSpeech('');
+            setEmotion(em);
+            if (text) setSubtitle(text);
+          },
+          onInterrupted: () => {
+            audioEngine.clearStreamQueue();
+          },
+          onTurnComplete: ({ userText, assistantText, emotion: em }) => {
+            setInterimSpeech('');
+            setEmotion(em);
+            if (userText || assistantText) {
+              setMessages((prev) => [
+                ...prev,
+                ...(userText
+                  ? [
+                      {
+                        id: `u-live-${Date.now()}`,
+                        role: 'user' as const,
+                        content: userText,
+                        created_at: new Date().toISOString(),
+                      },
+                    ]
+                  : []),
+                ...(assistantText
+                  ? [
+                      {
+                        id: `a-live-${Date.now() + 1}`,
+                        role: 'assistant' as const,
+                        content: assistantText,
+                        emotion: em,
+                        engine_used: 'gemini-4-live',
+                        created_at: new Date().toISOString(),
+                      },
+                    ]
+                  : []),
+              ]);
+            }
+          },
+          onWorkspaceUpdated: () => {
+            void refreshWorkspace();
+          },
+          onEnded: () => {
+            setVoiceCallActive(false);
+            setIsRecording(false);
+            setInterimSpeech('');
+          },
+        })
+        .catch((err) => {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if (/Permission|NotAllowedError|NotFoundError/i.test(errMsg)) {
+            setVoiceCallActive(false);
+            setIsRecording(false);
+            setInterimSpeech('');
+            if (opts?.fallbackSpokenText && voiceEnabledRef.current) {
+              void audioEngine.speakTextViaApi(
+                opts.fallbackSpokenText,
+                opts.fallbackEmotion || 'warm',
+                selectedVoice,
+              );
+            } else {
+              setSubtitle(
+                'Izin mikrofon belum aktif. Izinkan akses mic di browser untuk ngobrol langsung.',
+              );
+            }
+            return;
+          }
+          if (opts?.fallbackSpokenText && voiceEnabledRef.current) {
+            void audioEngine.speakTextViaApi(
+              opts.fallbackSpokenText,
+              opts.fallbackEmotion || 'warm',
+              selectedVoice,
+            );
+          }
+          // Fallback seamlessly to VAD voice loop (e.g., local Python backend without /ws/live)
+          voiceCallActiveRef.current = true;
+          beginListeningTurn();
+        });
+    },
+    [alarmEngine, audioEngine, beginListeningTurn, liveCall, refreshWorkspace, selectedVoice, sessionId],
+  );
+
   const handleToggleMic = useCallback(() => {
     audioEngine.unlock();
 
@@ -550,99 +813,106 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Start Sub-Second Full-Duplex Gemini Live Voice Call (auto-fallback to VAD if /ws/live unavailable!)
-    audioEngine.stop();
-    setVoiceCallActive(true);
-    setIsRecording(true);
-    void liveCall
-      .start(sessionId, selectedVoice, {
-        onStatus: (msg) => setInterimSpeech(msg),
-        onReady: () => {
-          setIsRecording(true);
-          window.setTimeout(() => {
-            setInterimSpeech((prev) => (prev.startsWith('Live') ? '' : prev));
-          }, 2600);
-        },
-        onAudioChunk: (pcmB64, rate) => {
-          if (voiceEnabledRef.current) {
-            audioEngine.enqueuePcm16Chunk(pcmB64, rate);
-          }
-        },
-        onUserTranscript: (text) => {
-          if (text) setInterimSpeech(text);
-        },
-        onAssistantTranscript: (text, em) => {
-          setInterimSpeech('');
-          setEmotion(em);
-          if (text) setSubtitle(text);
-        },
-        onInterrupted: () => {
-          audioEngine.clearStreamQueue();
-        },
-        onTurnComplete: ({ userText, assistantText, emotion: em }) => {
-          setInterimSpeech('');
-          setEmotion(em);
-          if (userText || assistantText) {
-            setMessages((prev) => [
-              ...prev,
-              ...(userText
-                ? [
-                    {
-                      id: `u-live-${Date.now()}`,
-                      role: 'user' as const,
-                      content: userText,
-                      created_at: new Date().toISOString(),
-                    },
-                  ]
-                : []),
-              ...(assistantText
-                ? [
-                    {
-                      id: `a-live-${Date.now() + 1}`,
-                      role: 'assistant' as const,
-                      content: assistantText,
-                      emotion: em,
-                      engine_used: 'gemini-4-live',
-                      created_at: new Date().toISOString(),
-                    },
-                  ]
-                : []),
-            ]);
-          }
-        },
-        onWorkspaceUpdated: () => {
-          void refreshWorkspace();
-        },
-        onEnded: () => {
-          setVoiceCallActive(false);
-          setIsRecording(false);
-          setInterimSpeech('');
-        },
-      })
-      .catch((err) => {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        if (/Permission|NotAllowedError|NotFoundError/i.test(errMsg)) {
-          setVoiceCallActive(false);
-          setIsRecording(false);
-          setInterimSpeech('');
-          setSubtitle('Izin mikrofon belum aktif. Izinkan akses mic di browser untuk ngobrol langsung.');
-          return;
-        }
-        // Fallback seamlessly to VAD voice loop (e.g., local Python backend without /ws/live)
-        voiceCallActiveRef.current = true;
-        beginListeningTurn();
+    startLiveVoiceCall();
+  }, [audioEngine, isRecording, liveCall, startLiveVoiceCall, voiceInput]);
+
+  const handleAnswerAlarm = useCallback(
+    (alarm: IncomingAlarmData) => {
+      audioEngine.unlock();
+      alarmEngine.unlock();
+      alarmEngine.stopRinging();
+      setIncomingAlarm(null);
+      setEmotion('warm');
+      setAnimationSignal((s) => ({ anim: 'wave', seq: s.seq + 1 }));
+      setSubtitle(`${alarm.title} — ${alarm.message}`);
+
+      if (alarm.reminder_id) {
+        void apiClient
+          .completeReminder(alarm.reminder_id)
+          .then(() => refreshWorkspace())
+          .catch(() => {});
+      }
+
+      startLiveVoiceCall({
+        initialPrompt:
+          `[AUTO-CALL ALARM ANSWERED] Alarm title: "${alarm.title}". Details: "${alarm.message}". ` +
+          `Greet Andika right away in the same language as the alarm title/message, concisely remind him about this task in 1-2 warm natural sentences, and ask if he wants to start step 1 now or snooze/reschedule.`,
+        fallbackSpokenText: `Hai Andika! ${alarm.title}. ${alarm.message}`,
+        fallbackEmotion: alarm.emotion || 'warm',
       });
-  }, [
-    audioEngine,
-    beginListeningTurn,
-    isRecording,
-    liveCall,
-    refreshWorkspace,
-    selectedVoice,
-    sessionId,
-    voiceEnabled,
-    voiceInput,
-  ]);
+    },
+    [alarmEngine, audioEngine, refreshWorkspace, startLiveVoiceCall],
+  );
+
+  const handleSnoozeAlarm = useCallback(
+    (alarm: IncomingAlarmData, minutes = 10) => {
+      alarmEngine.stopRinging();
+      setIncomingAlarm(null);
+      setSubtitle(`Alarm "${alarm.title}" ditunda ${minutes} menit — Rin akan panggil lagi nanti.`);
+      if (alarm.reminder_id) {
+        seenAlarmIdsRef.current.delete(alarm.reminder_id);
+        void apiClient
+          .snoozeReminder(alarm.reminder_id, minutes)
+          .then(() => refreshWorkspace())
+          .catch(() => {});
+      }
+    },
+    [alarmEngine, refreshWorkspace],
+  );
+
+  const handleDismissAlarm = useCallback(
+    (alarm: IncomingAlarmData) => {
+      alarmEngine.stopRinging();
+      setIncomingAlarm(null);
+      if (alarm.reminder_id) {
+        void apiClient
+          .completeReminder(alarm.reminder_id)
+          .then(() => refreshWorkspace())
+          .catch(() => {});
+      }
+    },
+    [alarmEngine, refreshWorkspace],
+  );
+
+  const handleToggleAutoCall = useCallback(() => {
+    setAutoCallEnabled((prev) => {
+      const next = !prev;
+      window.localStorage.setItem('rin_autocall_enabled', next ? '1' : '0');
+      return next;
+    });
+  }, []);
+
+  const handleRequestNotifications = useCallback(() => {
+    void alarmEngine.requestNotificationPermission().then((perm) => {
+      setNotificationPermission(perm);
+    });
+  }, [alarmEngine]);
+
+  const handleTriggerTestCall = useCallback(() => {
+    audioEngine.unlock();
+    alarmEngine.unlock();
+    receiveAlarmEvent(
+      {
+        title: 'Test Auto-Call Rin',
+        message:
+          'Hai Andika! Ini simulasi panggilan alarm tugas — klik Angkat untuk langsung ngobrol bareng Rin.',
+        kind: 'task_alarm',
+        emotion: 'warm',
+        ticket_id: null,
+        reminder_id: null,
+      },
+      { forceOverlay: true },
+    );
+  }, [alarmEngine, audioEngine, receiveAlarmEvent]);
+
+  const handleTriggerTestTelegram = useCallback(async () => {
+    await apiClient.triggerTestAlarm({
+      title: 'Alarm Tugas · Test Telegram',
+      message: 'Halo Andika! Alarm Telegram 24/7 Rin aktif — ketuk tombol Angkat Call Rin untuk langsung tersambung.',
+      send_telegram: true,
+    });
+    void refreshWorkspace();
+  }, [refreshWorkspace]);
 
   const handleAuditResult = useCallback(
     (res: TicketAuditResponse) => {
@@ -674,29 +944,17 @@ export const App: React.FC = () => {
     [audioEngine, selectedVoice, voiceEnabled],
   );
 
-  const handleSelectStyle = useCallback((id: AvatarStyleId) => {
-    setActiveStyleId((prev) => {
-      // Only call setStyle directly when staying inside the same render engine (3D<->3D or 2D<->2D)
-      if (getStyleMode(prev) === getStyleMode(id)) {
-        void sceneRef.current?.setStyle(id);
-      }
-      return id;
-    });
+  const handleSelectStyle = useCallback((id: HaerinStyleId) => {
+    setActiveStyleId(id);
+    void sceneRef.current?.setStyle(id);
   }, []);
 
-  const handleStyleInfo = useCallback((style: AvatarStyleMeta) => {
+  const handleStyleInfo = useCallback((style: HaerinStyleMeta) => {
     setActiveStyleId(style.id);
   }, []);
 
-  const handleUploadAvatarFile = useCallback((file: File) => {
-    const isVrm = /\.vrm$/i.test(file.name);
-    setActiveStyleId((prev) => {
-      const currentMode = getStyleMode(prev);
-      if (isVrm && currentMode !== '3d') return 'vrm_noir';
-      if (!isVrm && currentMode !== '2d') return 'haerin_star';
-      return prev;
-    });
-    setPendingCustomFile((prev) => ({ file, seq: (prev?.seq ?? 0) + 1 }));
+  const handleUploadGlb = useCallback((file: File) => {
+    void sceneRef.current?.loadCustomGlbFile(file);
   }, []);
 
   const handleCycleEmotion = () => {
@@ -727,7 +985,6 @@ export const App: React.FC = () => {
           zenMode={zenMode}
           subtitle={subtitle}
           interimSpeech={interimSpeech}
-          pendingCustomFile={pendingCustomFile}
           sampleLipSync={sampleLipSync}
           sceneRef={sceneRef}
           onStyleInfo={handleStyleInfo}
@@ -735,7 +992,7 @@ export const App: React.FC = () => {
           onSelectCameraPreset={setCameraPreset}
           onCycleLightMode={handleCycleLightMode}
           onToggleZenMode={() => setZenMode((v) => !v)}
-          onUploadAvatarFile={handleUploadAvatarFile}
+          onUploadGlb={handleUploadGlb}
           onUnlockAudio={() => audioEngine.unlock()}
           onTestVoice={handleTestVoice}
           onCycleEmotion={handleCycleEmotion}
@@ -773,6 +1030,12 @@ export const App: React.FC = () => {
         skills={skills}
         connectors={connectors}
         health={health}
+        autoCallEnabled={autoCallEnabled}
+        notificationPermission={notificationPermission}
+        onToggleAutoCall={handleToggleAutoCall}
+        onRequestNotifications={handleRequestNotifications}
+        onTriggerTestCall={handleTriggerTestCall}
+        onTriggerTestTelegram={handleTriggerTestTelegram}
         onQuickPrompt={sendText}
         onReplayMessage={handleReplayMessage}
         onRefreshAll={() => void refreshWorkspace()}
@@ -797,6 +1060,20 @@ export const App: React.FC = () => {
         }}
       />
 
+      {/* Incoming Auto-Call / Task Deadline Alarm Modal */}
+      <IncomingCallOverlay
+        alarm={incomingAlarm}
+        ringtoneMutedByBrowser={ringtoneMutedByBrowser}
+        onUnlockRingtone={() => {
+          alarmEngine.unlock();
+          audioEngine.unlock();
+          setRingtoneMutedByBrowser(false);
+        }}
+        onAnswerVoiceCall={handleAnswerAlarm}
+        onSnooze={handleSnoozeAlarm}
+        onDismissComplete={handleDismissAlarm}
+      />
+
       {/* Haerin Styles & Natural Indonesian Voice Settings Modal */}
       <SettingsModal
         open={settingsOpen}
@@ -807,7 +1084,7 @@ export const App: React.FC = () => {
         onSelectVoice={setSelectedVoice}
         onTestVoice={handleTestVoice}
         onSelectStyle={handleSelectStyle}
-        onUploadAvatarFile={handleUploadAvatarFile}
+        onUploadGlb={handleUploadGlb}
         onTestExpression={(em, anim) => {
           setEmotion(em);
           setAnimationSignal((s) => ({ anim, seq: s.seq + 1 }));

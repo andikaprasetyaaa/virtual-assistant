@@ -45,6 +45,23 @@ async function planReminders(repo: Repo, t: Ticket, schedule: boolean): Promise<
         kind: 'deadline_checkpoint',
       });
     }
+    const preAlarm = dl - 15 * 60_000;
+    if (preAlarm > now + 2 * 60_000) {
+      plan.push({
+        title: `Alarm 15m · ${t.code}`,
+        message: `Deadline "${t.title}" tinggal 15 menit lagi! Angkat panggilan untuk cek langkah terakhir.`,
+        remind_at: new Date(preAlarm).toISOString(),
+        kind: 'deadline_soon',
+      });
+    }
+    if (dl > now + 60_000) {
+      plan.push({
+        title: `ALARM DEADLINE · ${t.code}`,
+        message: `Waktu deadline "${t.title}" sudah tiba! Angkat sekarang biar kita pastikan beres atau atur ulang prioritas.`,
+        remind_at: new Date(dl).toISOString(),
+        kind: 'deadline_due',
+      });
+    }
   }
   if (schedule) {
     for (const r of plan) {
@@ -145,6 +162,52 @@ export async function dailyTriage(repo: Repo): Promise<{
   };
 }
 
+/** Automatically creates pre-deadline (15m) & due/overdue task alarms for all active tickets. */
+export async function scanTaskDeadlineAlarms(repo: Repo): Promise<{ alarms_created: number; titles: string[] }> {
+  const active = (await repo.listTickets(true)).filter(isActive);
+  const now = Date.now();
+  const titles: string[] = [];
+
+  for (const t of active) {
+    if (!t.deadline) continue;
+    const dl = Date.parse(t.deadline);
+    if (!Number.isFinite(dl)) continue;
+    const minutesLeft = (dl - now) / 60_000;
+
+    // 1) Pre-deadline alarm within 15 minutes
+    if (minutesLeft > 0 && minutesLeft <= 15) {
+      if (!(await repo.hasAlarmForTicket(t.id, 'deadline_soon'))) {
+        const minsRounded = Math.max(1, Math.round(minutesLeft));
+        await repo.createReminder({
+          title: `Alarm ${minsRounded}m · ${t.code}`,
+          message: `Deadline "${t.title}" tinggal ${minsRounded} menit lagi! Angkat panggilan untuk cek langkah terakhir.`,
+          remindAt: new Date(now).toISOString(),
+          kind: 'deadline_soon',
+          ticketId: t.id,
+        });
+        titles.push(`${t.code} (soon)`);
+      }
+    }
+
+    // 2) Exact deadline / overdue alarm
+    if (minutesLeft <= 0) {
+      if (!(await repo.hasAlarmForTicket(t.id, 'deadline_due'))) {
+        const overdueMins = Math.abs(Math.round(minutesLeft));
+        const overdueNote = overdueMins >= 2 ? ` (lewat ${overdueMins} menit)` : '';
+        await repo.createReminder({
+          title: `ALARM DEADLINE · ${t.code}`,
+          message: `Tugas "${t.title}" sudah masuk deadline${overdueNote}! Angkat panggilan ini biar kita beresin bareng.`,
+          remindAt: new Date(now).toISOString(),
+          kind: 'deadline_due',
+          ticketId: t.id,
+        });
+        titles.push(`${t.code} (due)`);
+      }
+    }
+  }
+  return { alarms_created: titles.length, titles };
+}
+
 /** Creates breakdown nudges for big/urgent tickets that still have no actionable steps. */
 export async function scanBreakdownNudges(repo: Repo): Promise<{ nudges_created: number; titles: string[] }> {
   const candidates = (await repo.listTickets(true)).filter(needsBreakdown);
@@ -164,13 +227,16 @@ export async function scanBreakdownNudges(repo: Repo): Promise<{ nudges_created:
 }
 
 export function reminderEvent(r: ReminderRow): Record<string, unknown> {
+  const urgent = r.kind === 'deadline_due' || r.kind === 'deadline_soon' || r.kind === 'task_alarm';
   return {
     type: 'proactive_notification',
     title: r.title,
     message: r.message,
     kind: r.kind,
-    emotion: r.kind === 'breakdown_nudge' || r.kind === 'deadline_checkpoint' ? 'concerned' : 'warm',
+    emotion: urgent || r.kind === 'breakdown_nudge' || r.kind === 'deadline_checkpoint' ? 'concerned' : 'warm',
     ticket_id: r.ticket_id,
     reminder_id: r.id,
+    remind_at: r.remind_at,
+    is_alarm: true,
   };
 }

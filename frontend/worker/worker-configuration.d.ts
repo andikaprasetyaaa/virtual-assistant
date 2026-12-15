@@ -9,6 +9,7 @@ interface __BaseEnv_Env {
 	CHAT_MODEL: "gemini-3.5-flash-lite";
 	TTS_MODEL: "gemini-3.8-flash-lite-tts";
 	TTS_DEFAULT_VOICE: "Leda";
+	WEBAPP_ORIGIN?: string;
 	GOOGLE_API_KEY: string;
 	TELEGRAM_BOT_TOKEN: string;
 	TELEGRAM_CHAT_IDS: string;

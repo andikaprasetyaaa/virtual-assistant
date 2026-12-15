@@ -18,8 +18,14 @@ import {
   dailyTriage,
   reminderEvent,
   scanBreakdownNudges,
+  scanTaskDeadlineAlarms,
 } from './usecases';
-import { type TelegramUpdate, handleTelegramUpdate, verifyTelegramSecret } from './telegram';
+import {
+  type TelegramUpdate,
+  handleTelegramUpdate,
+  sendTelegramAlarm,
+  verifyTelegramSecret,
+} from './telegram';
 import { handleLiveVoiceWebSocket } from './live';
 
 const CORS_HEADERS: Record<string, string> = {
@@ -323,25 +329,80 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       message?: string;
       in_minutes?: number;
       remind_at?: string;
+      kind?: string;
       ticket_id?: string | null;
     }>(request);
     const title = (body.title || '').trim();
     if (!title) return json({ error: 'title is required' }, 400);
-    const remindAt =
-      body.remind_at && Number.isFinite(Date.parse(body.remind_at))
-        ? new Date(body.remind_at).toISOString()
-        : new Date(Date.now() + Math.max(1, Number(body.in_minutes) || 20) * 60_000).toISOString();
+    const hasRemindAt = body.remind_at && Number.isFinite(Date.parse(body.remind_at));
+    const inMins = body.in_minutes !== undefined ? Math.max(0, Number(body.in_minutes)) : 20;
+    const remindAt = hasRemindAt
+      ? new Date(body.remind_at!).toISOString()
+      : new Date(Date.now() + inMins * 60_000).toISOString();
     const row = await repo.createReminder({
       title: title.slice(0, 120),
       message: (body.message || title).slice(0, 500),
       remindAt,
+      kind: body.kind || 'task_alarm',
       ticketId: body.ticket_id ?? null,
     });
     return json({ ...row, channel_targets: safeJsonArray(row.channel_targets) }, 201);
   }
 
   if (path === '/api/v1/reminders/scan-breakdowns' && method === 'POST') {
-    return json(await scanBreakdownNudges(repo));
+    const [deadlines, breakdowns] = await Promise.all([
+      scanTaskDeadlineAlarms(repo),
+      scanBreakdownNudges(repo),
+    ]);
+    return json({ ...breakdowns, deadline_alarms_created: deadlines.alarms_created });
+  }
+
+  // Real-time Auto-Call & Task Alarm check endpoint (polled by Web app & triggered on tab wake)
+  if (path === '/api/v1/alarms/check' && method === 'POST') {
+    await scanTaskDeadlineAlarms(repo).catch(() => {});
+    await scanBreakdownNudges(repo).catch(() => {});
+    const due = await repo.claimDueReminders('web', 5);
+    return json({
+      alarms: due.map(reminderEvent),
+      checked_at: new Date().toISOString(),
+    });
+  }
+
+  // One-click real Auto-Call / Alarm Test (Web + optional live Telegram dispatch!)
+  if (path === '/api/v1/alarms/test' && method === 'POST') {
+    const body = await readJson<{
+      title?: string;
+      message?: string;
+      send_telegram?: boolean;
+      ticket_id?: string | null;
+    }>(request);
+    const row = await repo.createReminder({
+      title: (body.title || 'Test Auto-Call Rin').slice(0, 120),
+      message: (
+        body.message ||
+        'Hai Andika! Ini simulasi panggilan alarm tugas dari Rin — semua sistem alarm Web & Telegram berjalan lancar.'
+      ).slice(0, 500),
+      remindAt: new Date().toISOString(),
+      kind: 'task_alarm',
+      ticketId: body.ticket_id ?? null,
+      channelTargets: body.send_telegram ? ['telegram'] : [],
+    });
+    let telegramSent = 0;
+    if (body.send_telegram) {
+      telegramSent = await sendTelegramAlarm(env, url.origin, row);
+      await repo.completeReminder(row.id);
+    }
+    return json({
+      alarm: reminderEvent(row),
+      telegram_sent: telegramSent,
+    });
+  }
+
+  const singleRemMatch = /^\/api\/v1\/reminders\/([^/]+)$/.exec(path);
+  if (singleRemMatch && method === 'GET') {
+    const row = await repo.getReminder(decodeURIComponent(singleRemMatch[1]));
+    if (!row) return json({ error: 'Reminder not found' }, 404);
+    return json({ ...row, channel_targets: safeJsonArray(row.channel_targets), event: reminderEvent(row) });
   }
 
   const snoozeMatch = /^\/api\/v1\/reminders\/([^/]+)\/snooze$/.exec(path);
@@ -561,14 +622,13 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
     tts_provider: ttsModel,
   });
 
-  // Deliver any due web reminders on connect
+  // Scan deadline alarms & deliver any due web alarms on connect
   ctx.waitUntil(
-    repo
-      .claimDueReminders('web', 3)
-      .then((due) => {
-        for (const r of due) send(reminderEvent(r));
-      })
-      .catch(() => {}),
+    (async () => {
+      await scanTaskDeadlineAlarms(repo).catch(() => {});
+      const due = await repo.claimDueReminders('web', 3).catch(() => []);
+      for (const r of due) send(reminderEvent(r));
+    })(),
   );
 
   let activeGeneration = 0;
@@ -618,7 +678,8 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
         const type = msg.type;
         if (type === 'ping') {
           send({ type: 'pong' });
-          const due = await repo.claimDueReminders('web', 2).catch(() => []);
+          await scanTaskDeadlineAlarms(repo).catch(() => {});
+          const due = await repo.claimDueReminders('web', 3).catch(() => []);
           for (const r of due) send(reminderEvent(r));
           return;
         }
@@ -686,19 +747,11 @@ async function dispatchTelegramReminders(env: Env): Promise<void> {
     .filter(Boolean);
   if (!token || chatIds.length === 0) return;
 
+  const origin = env.WEBAPP_ORIGIN || 'https://rin-virtual-assistant.roronoaandikaprasetya.workers.dev';
   const repo = new Repo(env.DB);
   const due = await repo.claimDueReminders('telegram', 10);
   for (const r of due) {
-    const text = `🔔 ${r.title}\n\n${r.message}`;
-    for (const chatId of chatIds) {
-      await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: chatId, text }),
-      }).catch((err) => {
-        console.error(JSON.stringify({ message: 'telegram_send_failed', error: String(err) }));
-      });
-    }
+    await sendTelegramAlarm(env, origin, r);
   }
 }
 
@@ -743,6 +796,7 @@ export default {
     ctx.waitUntil(
       (async () => {
         const repo = new Repo(env.DB);
+        await scanTaskDeadlineAlarms(repo);
         await scanBreakdownNudges(repo);
         await dispatchTelegramReminders(env);
       })(),
