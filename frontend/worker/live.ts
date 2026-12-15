@@ -11,6 +11,7 @@
  */
 import { type Emotion, asPriority, isActive, urgencyScore } from './domain';
 import { resolveVoice } from './gemini';
+import { asRecurrence, formatLocalTime, formatRecurrenceLabel, normalizeDays } from './recurrence';
 import { Repo } from './repo';
 import { createAuditedTicket, dailyTriage } from './usecases';
 
@@ -41,15 +42,34 @@ const LIVE_TOOLS = [
       },
       {
         name: 'create_reminder',
-        description: 'Pasang pengingat otomatis untuk user beberapa menit dari sekarang.',
+        description:
+          'Pasang alarm/pengingat sekali ATAU rutin berkala (harian, Sen-Jum, mingguan, tiap N jam) yang tersimpan permanen di memori & otomatis menelepon user.',
         parameters: {
           type: 'OBJECT',
           properties: {
             title: { type: 'STRING' },
             message: { type: 'STRING' },
-            in_minutes: { type: 'INTEGER', description: 'Berapa menit dari sekarang' },
+            in_minutes: { type: 'INTEGER', description: 'Untuk pengingat sekali: berapa menit dari sekarang' },
+            recurrence: {
+              type: 'STRING',
+              enum: ['once', 'daily', 'weekdays', 'weekends', 'weekly', 'hourly', 'interval_minutes'],
+              description: 'Gunakan daily/weekdays/weekly/hourly/interval_minutes untuk reminder rutin jangka panjang!',
+            },
+            recurrence_time: {
+              type: 'STRING',
+              description: 'Jam lokal 24-jam HH:MM di Asia/Makassar (mis. 12:00, 14:00, 19:00)',
+            },
+            recurrence_days: {
+              type: 'ARRAY',
+              items: { type: 'INTEGER' },
+              description: 'Hari mingguan 0=Min..6=Sab',
+            },
+            interval_minutes: {
+              type: 'INTEGER',
+              description: 'Interval menit untuk pengulangan berkala (mis. 60, 120)',
+            },
           },
-          required: ['title', 'in_minutes'],
+          required: ['title'],
         },
       },
       {
@@ -119,10 +139,11 @@ async function buildLiveSystemInstruction(env: Env, repo: Repo): Promise<string>
     timeStyle: 'short',
   });
 
-  const [tickets, memories, docs] = await Promise.all([
+  const [tickets, memories, docs, recurring] = await Promise.all([
     repo.listTickets(true),
     repo.listMemories(),
     repo.listKnowledge(),
+    repo.listActiveRecurringReminders(),
   ]);
   const active = tickets
     .filter(isActive)
@@ -144,6 +165,21 @@ async function buildLiveSystemInstruction(env: Env, repo: Repo): Promise<string>
       .map((m) => `- [${m.category}] ${m.content}`)
       .join('\n') || '- (kosong)';
 
+  const routineLines = recurring.length
+    ? recurring
+        .slice(0, 12)
+        .map((r) => {
+          const label = formatRecurrenceLabel(
+            asRecurrence(r.recurrence),
+            r.recurrence_time,
+            normalizeDays(r.recurrence_days),
+            r.interval_minutes,
+          );
+          return `- ${r.title} (${label}, next: ${formatLocalTime(r.remind_at, timezone)})`;
+        })
+        .join('\n')
+    : '- (belum ada rutinitas berkala)';
+
   const profileDoc = docs.find((d) => d.title.toUpperCase().includes('MEMORY.MD'));
   const profileExcerpt = profileDoc ? `\n--- RINGKASAN MEMORY.MD ---\n${profileDoc.content.slice(0, 1600)}` : '';
 
@@ -153,10 +189,13 @@ async function buildLiveSystemInstruction(env: Env, repo: Repo): Promise<string>
     'LANGUAGE RULE (STRICT): Always respond in the EXACT same language the user speaks or writes in (English -> natural English, Indonesian -> natural casual-polite aku/kamu Indonesian, Korean -> natural Korean, Japanese -> natural Japanese, or natural bilingual code-switching if the user mixes languages). Switch seamlessly whenever the user changes language.',
     'Keep every voice turn concise and conversational (1 to 2 natural sentences unless asked for detail), with zero markdown, zero bullet points, and zero robotic phrasing.',
     'CRITICAL THINKING: Never be a sycophant or yes-man. If Andika pushes an unrealistic deadline, opens too many parallel projects while WIP is overloaded, or falls into scope creep, push back gently but firmly with concrete reasons and offer a realistic MVP alternative.',
-    'Use the available function tools whenever the user wants to add a task (create_ticket), set a reminder (create_reminder), save a preference/fact (remember_fact), complete a task (complete_ticket), or check priorities (get_daily_triage).',
+    'PERSISTENT MEMORY & RECURRING ROUTINES: Always call `remember_fact` whenever Andika shares lasting preferences, habits, routines, or constraints. Whenever he asks for a recurring/periodic reminder (daily, weekdays, weekly, every N hours), call `create_reminder` with `recurrence`, `recurrence_time` (HH:MM), and optional `recurrence_days`/`interval_minutes` so it persists forever in D1!',
+    'Use the available function tools whenever the user wants to add a task (create_ticket), set a one-shot or recurring reminder (create_reminder), save a preference/fact (remember_fact), complete a task (complete_ticket), or check priorities (get_daily_triage).',
     `Current time: ${now} (${timezone}).`,
     '--- ACTIVE TASKS ---',
     ticketLines,
+    '--- RECURRING ROUTINES ---',
+    routineLines,
     '--- LONG-TERM MEMORY ---',
     memLines + profileExcerpt,
   ].join('\n');
@@ -198,13 +237,49 @@ async function executeLiveTool(
   }
 
   if (name === 'create_reminder' && typeof args.title === 'string') {
+    const rec = asRecurrence(args.recurrence);
+    const days = normalizeDays(args.recurrence_days);
+    const intervalMins =
+      rec === 'hourly' || rec === 'interval_minutes'
+        ? Math.max(5, Number(args.interval_minutes) || 60)
+        : null;
+    const recTime = typeof args.recurrence_time === 'string' ? args.recurrence_time : null;
     const mins = Math.max(1, Math.min(60 * 24 * 30, Number(args.in_minutes) || 20));
+    const titleClean = args.title.trim().slice(0, 120);
+    const msgClean =
+      typeof args.message === 'string' && args.message.trim()
+        ? args.message.trim().slice(0, 500)
+        : titleClean;
+
+    let memoryId: string | null = null;
+    if (rec !== 'once') {
+      const label = formatRecurrenceLabel(rec, recTime, days, intervalMins);
+      const mem = await repo.addMemory(`Routine (${label}): ${titleClean} — ${msgClean}`, 'habit', 4, 'live_voice');
+      memoryId = mem.id;
+    }
+
     const row = await repo.createReminder({
-      title: args.title.trim().slice(0, 120),
-      message: typeof args.message === 'string' && args.message.trim() ? args.message.trim().slice(0, 500) : args.title.trim(),
-      remindAt: new Date(Date.now() + mins * 60_000).toISOString(),
+      title: titleClean,
+      message: msgClean,
+      remindAt: rec === 'once' ? new Date(Date.now() + mins * 60_000).toISOString() : undefined,
+      kind: rec !== 'once' ? 'recurring_routine' : 'task_alarm',
+      recurrence: rec,
+      recurrenceTime: recTime,
+      recurrenceDays: days,
+      intervalMinutes: intervalMins,
+      memoryId,
+      timezone: 'Asia/Makassar',
     });
-    return { mutated: true, result: { reminder_id: row.id, title: row.title, in_minutes: mins } };
+    return {
+      mutated: true,
+      result: {
+        reminder_id: row.id,
+        title: row.title,
+        recurrence: rec,
+        remind_at: row.remind_at,
+        saved_to_memory: Boolean(memoryId),
+      },
+    };
   }
 
   if (name === 'remember_fact' && typeof args.content === 'string') {

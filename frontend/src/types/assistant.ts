@@ -77,6 +77,15 @@ export interface TicketAuditResponse {
   workflow_trace: string[];
 }
 
+export type RecurrenceKind =
+  | 'once'
+  | 'daily'
+  | 'weekdays'
+  | 'weekends'
+  | 'weekly'
+  | 'hourly'
+  | 'interval_minutes';
+
 export interface Reminder {
   id: string;
   ticket_id?: string | null;
@@ -86,6 +95,13 @@ export interface Reminder {
   kind: string;
   status: string;
   channel_targets: string[];
+  recurrence?: RecurrenceKind;
+  recurrence_time?: string | null;
+  recurrence_days?: number[];
+  interval_minutes?: number | null;
+  recurrence_label?: string;
+  memory_id?: string | null;
+  active?: boolean;
   created_at: string;
   sent_at?: string | null;
 }

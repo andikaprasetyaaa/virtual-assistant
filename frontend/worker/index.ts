@@ -4,6 +4,7 @@
  */
 import { runAssistantTurn } from './assistant';
 import { asPriority, safeJsonArray, ticketDto } from './domain';
+import { asRecurrence, formatRecurrenceLabel, normalizeDays } from './recurrence';
 import {
   GeminiClient,
   VOICE_OPTIONS,
@@ -11,7 +12,7 @@ import {
   haerinVoiceStyle,
   resolveVoice,
 } from './gemini';
-import { Repo, searchKnowledge } from './repo';
+import { type ReminderRow, Repo, searchKnowledge } from './repo';
 import {
   auditExistingTicket,
   createAuditedTicket,
@@ -86,6 +87,19 @@ async function readJson<T = Record<string, unknown>>(req: Request): Promise<T> {
   } catch {
     return {} as T;
   }
+}
+
+function reminderDto(r: ReminderRow) {
+  const rec = asRecurrence(r.recurrence);
+  const days = normalizeDays(r.recurrence_days);
+  return {
+    ...r,
+    channel_targets: safeJsonArray(r.channel_targets),
+    recurrence: rec,
+    recurrence_days: days,
+    recurrence_label: formatRecurrenceLabel(rec, r.recurrence_time, days, r.interval_minutes),
+    active: r.active === 1,
+  };
 }
 
 function getGemini(env: Env): GeminiClient | null {
@@ -312,15 +326,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     return json(await dailyTriage(repo));
   }
 
-  // 4) Reminders
+  // 4) Reminders & Persistent Recurring Routines
   if (path === '/api/v1/reminders' && method === 'GET') {
     const rows = await repo.listReminders();
-    return json(
-      rows.map((r) => ({
-        ...r,
-        channel_targets: safeJsonArray(r.channel_targets),
-      })),
-    );
+    return json(rows.map(reminderDto));
   }
 
   if (path === '/api/v1/reminders' && method === 'POST') {
@@ -331,25 +340,58 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       remind_at?: string;
       kind?: string;
       ticket_id?: string | null;
+      recurrence?: string;
+      recurrence_time?: string | null;
+      recurrence_days?: number[];
+      interval_minutes?: number | null;
+      save_as_memory?: boolean;
     }>(request);
     const title = (body.title || '').trim();
     if (!title) return json({ error: 'title is required' }, 400);
+    const rec = asRecurrence(body.recurrence);
+    const days = normalizeDays(body.recurrence_days);
     const hasRemindAt = body.remind_at && Number.isFinite(Date.parse(body.remind_at));
     const inMins = body.in_minutes !== undefined ? Math.max(0, Number(body.in_minutes)) : 20;
-    const remindAt = hasRemindAt
-      ? new Date(body.remind_at!).toISOString()
-      : new Date(Date.now() + inMins * 60_000).toISOString();
+    const explicitRemindAt =
+      rec === 'once'
+        ? hasRemindAt
+          ? new Date(body.remind_at!).toISOString()
+          : new Date(Date.now() + inMins * 60_000).toISOString()
+        : hasRemindAt
+          ? new Date(body.remind_at!).toISOString()
+          : undefined;
+
+    const msgClean = (body.message || title).slice(0, 500);
+    let memoryId: string | null = null;
+    if (body.save_as_memory || rec !== 'once') {
+      const label = formatRecurrenceLabel(rec, body.recurrence_time, days, body.interval_minutes);
+      const mem = await repo.addMemory(
+        `Routine (${label}): ${title.slice(0, 120)} — ${msgClean}`,
+        'habit',
+        4,
+        'web_routine',
+      );
+      memoryId = mem.id;
+    }
+
     const row = await repo.createReminder({
       title: title.slice(0, 120),
-      message: (body.message || title).slice(0, 500),
-      remindAt,
-      kind: body.kind || 'task_alarm',
+      message: msgClean,
+      remindAt: explicitRemindAt,
+      kind: body.kind || (rec !== 'once' ? 'recurring_routine' : 'task_alarm'),
       ticketId: body.ticket_id ?? null,
+      recurrence: rec,
+      recurrenceTime: body.recurrence_time ?? null,
+      recurrenceDays: days,
+      intervalMinutes: body.interval_minutes ?? null,
+      memoryId,
+      timezone,
     });
-    return json({ ...row, channel_targets: safeJsonArray(row.channel_targets) }, 201);
+    return json(reminderDto(row), 201);
   }
 
   if (path === '/api/v1/reminders/scan-breakdowns' && method === 'POST') {
+    await repo.advanceStaleRecurringReminders(timezone).catch(() => {});
     const [deadlines, breakdowns] = await Promise.all([
       scanTaskDeadlineAlarms(repo),
       scanBreakdownNudges(repo),
@@ -359,9 +401,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
 
   // Real-time Auto-Call & Task Alarm check endpoint (polled by Web app & triggered on tab wake)
   if (path === '/api/v1/alarms/check' && method === 'POST') {
+    await repo.advanceStaleRecurringReminders(timezone).catch(() => {});
     await scanTaskDeadlineAlarms(repo).catch(() => {});
     await scanBreakdownNudges(repo).catch(() => {});
-    const due = await repo.claimDueReminders('web', 5);
+    const due = await repo.claimDueReminders('web', 5, timezone);
     return json({
       alarms: due.map(reminderEvent),
       checked_at: new Date().toISOString(),
@@ -386,11 +429,12 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       kind: 'task_alarm',
       ticketId: body.ticket_id ?? null,
       channelTargets: body.send_telegram ? ['telegram'] : [],
+      timezone,
     });
     let telegramSent = 0;
     if (body.send_telegram) {
       telegramSent = await sendTelegramAlarm(env, url.origin, row);
-      await repo.completeReminder(row.id);
+      await repo.completeReminder(row.id, timezone);
     }
     return json({
       alarm: reminderEvent(row),
@@ -399,10 +443,32 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   }
 
   const singleRemMatch = /^\/api\/v1\/reminders\/([^/]+)$/.exec(path);
-  if (singleRemMatch && method === 'GET') {
-    const row = await repo.getReminder(decodeURIComponent(singleRemMatch[1]));
-    if (!row) return json({ error: 'Reminder not found' }, 404);
-    return json({ ...row, channel_targets: safeJsonArray(row.channel_targets), event: reminderEvent(row) });
+  if (singleRemMatch) {
+    const remId = decodeURIComponent(singleRemMatch[1]);
+    if (method === 'GET') {
+      const row = await repo.getReminder(remId);
+      if (!row) return json({ error: 'Reminder not found' }, 404);
+      return json({ ...reminderDto(row), event: reminderEvent(row) });
+    }
+    if (method === 'PATCH') {
+      const patch = await readJson<{
+        title?: string;
+        message?: string;
+        active?: boolean;
+        recurrence?: string;
+        recurrence_time?: string | null;
+        recurrence_days?: number[];
+        interval_minutes?: number | null;
+        remind_at?: string;
+      }>(request);
+      const updated = await repo.updateReminder(remId, patch, timezone);
+      if (!updated) return json({ error: 'Reminder not found' }, 404);
+      return json(reminderDto(updated));
+    }
+    if (method === 'DELETE') {
+      const deleted = await repo.deleteReminder(remId);
+      return json({ deleted }, deleted ? 200 : 404);
+    }
   }
 
   const snoozeMatch = /^\/api\/v1\/reminders\/([^/]+)\/snooze$/.exec(path);
@@ -410,13 +476,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     const mins = Math.max(1, Number(url.searchParams.get('minutes')) || 30);
     const row = await repo.snoozeReminder(decodeURIComponent(snoozeMatch[1]), mins);
     if (!row) return json({ error: 'Reminder not found' }, 404);
-    return json({ ...row, channel_targets: safeJsonArray(row.channel_targets) });
+    return json(reminderDto(row));
   }
 
   const completeMatch = /^\/api\/v1\/reminders\/([^/]+)\/complete$/.exec(path);
   if (completeMatch && method === 'POST') {
-    await repo.completeReminder(decodeURIComponent(completeMatch[1]));
-    return json({ status: 'completed' });
+    const res = await repo.completeReminder(decodeURIComponent(completeMatch[1]), timezone);
+    return json({
+      status: res.rolledOver ? 'scheduled_next' : 'completed',
+      rolled_over: res.rolledOver,
+      next_remind_at: res.nextRemindAt,
+      reminder: res.reminder ? reminderDto(res.reminder) : null,
+    });
   }
 
   // 5) Memories
@@ -441,9 +512,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   }
 
   const memMatch = /^\/api\/v1\/memories\/([^/]+)$/.exec(path);
-  if (memMatch && method === 'DELETE') {
-    const deleted = await repo.deleteMemory(decodeURIComponent(memMatch[1]));
-    return json({ deleted }, deleted ? 200 : 404);
+  if (memMatch) {
+    const memId = decodeURIComponent(memMatch[1]);
+    if (method === 'PATCH') {
+      const patch = await readJson<{ content?: string; category?: string; importance?: number }>(request);
+      const updated = await repo.updateMemory(memId, patch);
+      if (!updated) return json({ error: 'Memory not found' }, 404);
+      return json({ ...updated, user_id: 'default', tags: safeJsonArray(updated.tags) });
+    }
+    if (method === 'DELETE') {
+      const deleted = await repo.deleteMemory(memId);
+      return json({ deleted }, deleted ? 200 : 404);
+    }
   }
 
   // 6) Knowledge RAG
@@ -622,11 +702,12 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
     tts_provider: ttsModel,
   });
 
-  // Scan deadline alarms & deliver any due web alarms on connect
+  // Advance stale recurring routines, scan deadline alarms & deliver any due web alarms on connect
   ctx.waitUntil(
     (async () => {
+      await repo.advanceStaleRecurringReminders(timezone).catch(() => {});
       await scanTaskDeadlineAlarms(repo).catch(() => {});
-      const due = await repo.claimDueReminders('web', 3).catch(() => []);
+      const due = await repo.claimDueReminders('web', 3, timezone).catch(() => []);
       for (const r of due) send(reminderEvent(r));
     })(),
   );
@@ -685,8 +766,9 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
         const type = msg.type;
         if (type === 'ping') {
           send({ type: 'pong' });
+          await repo.advanceStaleRecurringReminders(timezone).catch(() => {});
           await scanTaskDeadlineAlarms(repo).catch(() => {});
-          const due = await repo.claimDueReminders('web', 3).catch(() => []);
+          const due = await repo.claimDueReminders('web', 3, timezone).catch(() => []);
           for (const r of due) send(reminderEvent(r));
           return;
         }
@@ -758,8 +840,9 @@ async function dispatchTelegramReminders(env: Env): Promise<void> {
   if (!token || chatIds.length === 0) return;
 
   const origin = env.WEBAPP_ORIGIN || 'https://rin-virtual-assistant.roronoaandikaprasetya.workers.dev';
+  const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Makassar';
   const repo = new Repo(env.DB);
-  const due = await repo.claimDueReminders('telegram', 10);
+  const due = await repo.claimDueReminders('telegram', 10, timezone);
   for (const r of due) {
     await sendTelegramAlarm(env, origin, r);
   }
@@ -805,7 +888,9 @@ export default {
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       (async () => {
+        const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Makassar';
         const repo = new Repo(env.DB);
+        await repo.advanceStaleRecurringReminders(timezone);
         await scanTaskDeadlineAlarms(repo);
         await scanBreakdownNudges(repo);
         await dispatchTelegramReminders(env);

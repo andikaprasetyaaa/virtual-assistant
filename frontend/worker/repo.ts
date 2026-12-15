@@ -11,6 +11,15 @@ import {
   nowIso,
   safeJsonArray,
 } from './domain';
+import {
+  type RecurrenceKind,
+  asRecurrence,
+  computeNextOccurrence,
+  formatClockHHMM,
+  getLocalParts,
+  normalizeDays,
+  parseClockHHMM,
+} from './recurrence';
 
 interface TicketRow {
   id: string;
@@ -49,6 +58,12 @@ export interface ReminderRow {
   channel_targets: string;
   created_at: string;
   sent_at: string | null;
+  recurrence: string;
+  recurrence_time: string | null;
+  recurrence_days: string;
+  interval_minutes: number | null;
+  memory_id: string | null;
+  active: number;
 }
 
 export interface MemoryRow {
@@ -59,6 +74,8 @@ export interface MemoryRow {
   tags: string;
   source: string;
   created_at: string;
+  updated_at?: string | null;
+  last_used_at?: string | null;
 }
 
 export interface KnowledgeRow {
@@ -230,19 +247,81 @@ export class Repo {
   async createReminder(input: {
     title: string;
     message: string;
-    remindAt: string;
+    remindAt?: string;
     kind?: string;
     ticketId?: string | null;
     channelTargets?: string[];
+    recurrence?: RecurrenceKind | string;
+    recurrenceTime?: string | null;
+    recurrenceDays?: number[];
+    intervalMinutes?: number | null;
+    memoryId?: string | null;
+    active?: boolean;
+    timezone?: string;
   }): Promise<ReminderRow> {
     const id = newId();
+    const tz = input.timezone || 'Asia/Makassar';
+    const recurrence = asRecurrence(input.recurrence);
+    const days = normalizeDays(input.recurrenceDays);
+    const intervalMinutes =
+      recurrence === 'hourly'
+        ? Math.max(5, Number(input.intervalMinutes) || 60)
+        : recurrence === 'interval_minutes'
+          ? Math.max(5, Number(input.intervalMinutes) || 60)
+          : null;
+
+    let recurrenceTime: string | null = null;
+    if (recurrence === 'daily' || recurrence === 'weekdays' || recurrence === 'weekends' || recurrence === 'weekly') {
+      const parsed = parseClockHHMM(input.recurrenceTime);
+      if (parsed) {
+        recurrenceTime = formatClockHHMM(parsed.hour, parsed.minute);
+      } else if (input.remindAt && Number.isFinite(Date.parse(input.remindAt))) {
+        const lp = getLocalParts(new Date(input.remindAt), tz);
+        recurrenceTime = formatClockHHMM(lp.hour, lp.minute);
+      } else {
+        const lp = getLocalParts(new Date(), tz);
+        recurrenceTime = formatClockHHMM(lp.hour, lp.minute);
+      }
+    }
+
+    let remindAt = input.remindAt;
+    if (!remindAt || !Number.isFinite(Date.parse(remindAt))) {
+      remindAt =
+        computeNextOccurrence({
+          recurrence,
+          recurrenceTime,
+          recurrenceDays: days,
+          intervalMinutes,
+          timezone: tz,
+        }) ?? new Date(Date.now() + 20 * 60_000).toISOString();
+    }
+
     const channels = JSON.stringify(input.channelTargets ?? ['web', 'telegram']);
+    const activeInt = input.active === false ? 0 : 1;
     await this.db
       .prepare(
-        `INSERT INTO reminders (id, ticket_id, title, message, remind_at, kind, status, channel_targets, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)`,
+        `INSERT INTO reminders (
+           id, ticket_id, title, message, remind_at, kind, status, channel_targets, created_at,
+           recurrence, recurrence_time, recurrence_days, interval_minutes, memory_id, active
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
       )
-      .bind(id, input.ticketId ?? null, input.title, input.message, input.remindAt, input.kind ?? 'custom', channels, nowIso())
+      .bind(
+        id,
+        input.ticketId ?? null,
+        input.title,
+        input.message,
+        remindAt,
+        input.kind ?? (recurrence !== 'once' ? 'recurring_routine' : 'custom'),
+        channels,
+        nowIso(),
+        recurrence,
+        recurrenceTime,
+        JSON.stringify(days),
+        intervalMinutes,
+        input.memoryId ?? null,
+        activeInt,
+      )
       .run();
     return (await this.db.prepare('SELECT * FROM reminders WHERE id = ?1').bind(id).first<ReminderRow>())!;
   }
@@ -252,7 +331,7 @@ export class Repo {
     await this.db
       .prepare(
         `UPDATE reminders
-         SET remind_at = ?2, status = 'snoozed', sent_at = NULL, channel_targets = '["web","telegram"]'
+         SET remind_at = ?2, status = 'snoozed', sent_at = NULL, channel_targets = '["web","telegram"]', active = 1
          WHERE id = ?1`,
       )
       .bind(id, at)
@@ -260,32 +339,218 @@ export class Repo {
     return this.db.prepare('SELECT * FROM reminders WHERE id = ?1').bind(id).first<ReminderRow>();
   }
 
-  async completeReminder(id: string): Promise<void> {
+  /**
+   * Completes a one-shot reminder, OR automatically rolls a recurring routine forward
+   * to its next scheduled occurrence so it never dies permanently!
+   */
+  async completeReminder(
+    id: string,
+    timezone = 'Asia/Makassar',
+  ): Promise<{ rolledOver: boolean; nextRemindAt: string | null; reminder: ReminderRow | null }> {
+    const existing = await this.getReminder(id);
+    if (!existing) return { rolledOver: false, nextRemindAt: null, reminder: null };
+
+    const rec = asRecurrence(existing.recurrence);
+    if (rec !== 'once' && existing.active === 1) {
+      const nextAt = computeNextOccurrence({
+        recurrence: rec,
+        recurrenceTime: existing.recurrence_time,
+        recurrenceDays: normalizeDays(existing.recurrence_days),
+        intervalMinutes: existing.interval_minutes,
+        timezone,
+        afterDate: new Date(),
+      });
+      if (nextAt) {
+        await this.db
+          .prepare(
+            `UPDATE reminders
+             SET remind_at = ?2, status = 'pending', channel_targets = '["web","telegram"]', sent_at = ?3
+             WHERE id = ?1`,
+          )
+          .bind(id, nextAt, nowIso())
+          .run();
+        const updated = await this.getReminder(id);
+        return { rolledOver: true, nextRemindAt: nextAt, reminder: updated };
+      }
+    }
+
     await this.db.prepare("UPDATE reminders SET status = 'completed' WHERE id = ?1").bind(id).run();
+    return { rolledOver: false, nextRemindAt: null, reminder: await this.getReminder(id) };
   }
 
-  /** Atomically claims due reminders for one delivery channel ('web' | 'telegram'). */
-  async claimDueReminders(channel: 'web' | 'telegram', limit = 5): Promise<ReminderRow[]> {
+  async updateReminder(
+    id: string,
+    patch: {
+      title?: string;
+      message?: string;
+      active?: boolean;
+      recurrence?: string;
+      recurrence_time?: string | null;
+      recurrence_days?: number[];
+      interval_minutes?: number | null;
+      remind_at?: string;
+    },
+    timezone = 'Asia/Makassar',
+  ): Promise<ReminderRow | null> {
+    const cur = await this.getReminder(id);
+    if (!cur) return null;
+
+    const title = typeof patch.title === 'string' && patch.title.trim() ? patch.title.trim().slice(0, 120) : cur.title;
+    const message = typeof patch.message === 'string' && patch.message.trim() ? patch.message.trim().slice(0, 500) : cur.message;
+    const active = typeof patch.active === 'boolean' ? (patch.active ? 1 : 0) : cur.active;
+    const rec = patch.recurrence !== undefined ? asRecurrence(patch.recurrence) : asRecurrence(cur.recurrence);
+    const days = patch.recurrence_days !== undefined ? normalizeDays(patch.recurrence_days) : normalizeDays(cur.recurrence_days);
+    const interval =
+      patch.interval_minutes !== undefined
+        ? patch.interval_minutes
+        : rec === 'hourly'
+          ? cur.interval_minutes || 60
+          : rec === 'interval_minutes'
+            ? cur.interval_minutes || 60
+            : null;
+    const recTime =
+      patch.recurrence_time !== undefined
+        ? patch.recurrence_time
+        : cur.recurrence_time;
+
+    let remindAt = patch.remind_at && Number.isFinite(Date.parse(patch.remind_at)) ? new Date(patch.remind_at).toISOString() : cur.remind_at;
+    let status = cur.status;
+    let channels = cur.channel_targets;
+
+    // When resuming or modifying a recurring routine, ensure its next fire time is cleanly in the future
+    if (active === 1 && rec !== 'once' && (patch.active === true || patch.recurrence !== undefined || patch.recurrence_time !== undefined || patch.interval_minutes !== undefined || Date.parse(remindAt) <= Date.now())) {
+      const nextAt = computeNextOccurrence({
+        recurrence: rec,
+        recurrenceTime: recTime,
+        recurrenceDays: days,
+        intervalMinutes: interval,
+        timezone,
+        afterDate: new Date(),
+      });
+      if (nextAt) {
+        remindAt = nextAt;
+        status = 'pending';
+        channels = '["web","telegram"]';
+      }
+    }
+
+    await this.db
+      .prepare(
+        `UPDATE reminders
+         SET title=?2, message=?3, active=?4, recurrence=?5, recurrence_time=?6,
+             recurrence_days=?7, interval_minutes=?8, remind_at=?9, status=?10, channel_targets=?11
+         WHERE id=?1`,
+      )
+      .bind(id, title, message, active, rec, recTime, JSON.stringify(days), interval, remindAt, status, channels)
+      .run();
+    return this.getReminder(id);
+  }
+
+  async deleteReminder(id: string): Promise<boolean> {
+    const r = await this.db.prepare('DELETE FROM reminders WHERE id = ?1').bind(id).run();
+    return (r.meta.changes ?? 0) > 0;
+  }
+
+  /**
+   * Advances stale recurring routines whose previous occurrence was already sent to at least
+   * one channel (e.g. Telegram fired while Web tab stayed closed for >20 min) so the next
+   * scheduled occurrence is ALWAYS armed on BOTH channels!
+   */
+  async advanceStaleRecurringReminders(timezone = 'Asia/Makassar'): Promise<number> {
+    const staleCutoff = new Date(Date.now() - 20 * 60_000).toISOString();
+    const { results } = await this.db
+      .prepare(
+        `SELECT * FROM reminders
+         WHERE recurrence != 'once' AND active = 1 AND remind_at <= ?1
+           AND (sent_at IS NOT NULL OR status = 'sent')
+         LIMIT 50`,
+      )
+      .bind(staleCutoff)
+      .all<ReminderRow>();
+    if (results.length === 0) return 0;
+
+    const stmts: D1PreparedStatement[] = [];
+    for (const r of results) {
+      const nextAt = computeNextOccurrence({
+        recurrence: asRecurrence(r.recurrence),
+        recurrenceTime: r.recurrence_time,
+        recurrenceDays: normalizeDays(r.recurrence_days),
+        intervalMinutes: r.interval_minutes,
+        timezone,
+        afterDate: new Date(),
+      });
+      if (!nextAt) continue;
+      stmts.push(
+        this.db
+          .prepare(
+            `UPDATE reminders
+             SET remind_at = ?2, status = 'pending', channel_targets = '["web","telegram"]'
+             WHERE id = ?1`,
+          )
+          .bind(r.id, nextAt),
+      );
+    }
+    if (stmts.length > 0) await this.db.batch(stmts);
+    return stmts.length;
+  }
+
+  /** Atomically claims due reminders for one delivery channel ('web' | 'telegram') and auto-rolls over recurring ones! */
+  async claimDueReminders(
+    channel: 'web' | 'telegram',
+    limit = 5,
+    timezone = 'Asia/Makassar',
+  ): Promise<ReminderRow[]> {
     const ts = nowIso();
     const { results } = await this.db
       .prepare(
-        `SELECT * FROM reminders WHERE status IN ('pending','snoozed') AND remind_at <= ?1
-         AND channel_targets LIKE ?2 ORDER BY remind_at ASC LIMIT ?3`,
+        `SELECT * FROM reminders
+         WHERE status IN ('pending','snoozed') AND active = 1 AND remind_at <= ?1
+           AND channel_targets LIKE ?2
+         ORDER BY remind_at ASC LIMIT ?3`,
       )
       .bind(ts, `%"${channel}"%`, limit)
       .all<ReminderRow>();
     if (results.length === 0) return [];
+
     const stmts = results.map((r) => {
       const remaining = safeJsonArray(r.channel_targets).filter((c) => c !== channel);
+      const rec = asRecurrence(r.recurrence);
+      if (remaining.length === 0) {
+        if (rec !== 'once' && r.active === 1) {
+          const nextAt = computeNextOccurrence({
+            recurrence: rec,
+            recurrenceTime: r.recurrence_time,
+            recurrenceDays: normalizeDays(r.recurrence_days),
+            intervalMinutes: r.interval_minutes,
+            timezone,
+            afterDate: new Date(),
+          });
+          if (nextAt) {
+            return this.db
+              .prepare(
+                `UPDATE reminders
+                 SET remind_at = ?2, status = 'pending', channel_targets = '["web","telegram"]', sent_at = ?3
+                 WHERE id = ?1`,
+              )
+              .bind(r.id, nextAt, ts);
+          }
+        }
+        return this.db
+          .prepare("UPDATE reminders SET channel_targets = ?2, status = 'sent', sent_at = ?3 WHERE id = ?1")
+          .bind(r.id, JSON.stringify(remaining), ts);
+      }
       return this.db
-        .prepare(
-          remaining.length === 0
-            ? "UPDATE reminders SET channel_targets = ?2, status = 'sent', sent_at = ?3 WHERE id = ?1"
-            : 'UPDATE reminders SET channel_targets = ?2, sent_at = ?3 WHERE id = ?1',
-        )
+        .prepare('UPDATE reminders SET channel_targets = ?2, sent_at = ?3 WHERE id = ?1')
         .bind(r.id, JSON.stringify(remaining), ts);
     });
     await this.db.batch(stmts);
+    return results;
+  }
+
+  async listActiveRecurringReminders(): Promise<ReminderRow[]> {
+    const { results } = await this.db
+      .prepare("SELECT * FROM reminders WHERE recurrence != 'once' AND active = 1 ORDER BY remind_at ASC LIMIT 50")
+      .all<ReminderRow>();
     return results;
   }
 
@@ -314,14 +579,69 @@ export class Repo {
   }
 
   async addMemory(content: string, category: string, importance: number, source = 'web'): Promise<MemoryRow> {
+    const cleaned = content.trim().slice(0, 600);
+    const imp = Math.max(1, Math.min(5, importance));
+    const ts = nowIso();
+
+    // Smart deduplication: upsert existing semantically-equivalent memory instead of duplicating!
+    const existing = await this.listMemories();
+    const normTokens = (s: string) =>
+      new Set(
+        s
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+          .split(/\s+/)
+          .filter((w) => w.length > 1),
+      );
+    const incomingLower = cleaned.toLowerCase();
+    const incomingTokens = normTokens(cleaned);
+
+    for (const m of existing) {
+      const curLower = m.content.trim().toLowerCase();
+      let isDuplicate = curLower === incomingLower;
+      if (!isDuplicate && incomingTokens.size > 0) {
+        const curTokens = normTokens(m.content);
+        let inter = 0;
+        for (const t of incomingTokens) if (curTokens.has(t)) inter += 1;
+        const union = new Set([...incomingTokens, ...curTokens]).size;
+        const jaccard = union > 0 ? inter / union : 0;
+        isDuplicate = jaccard >= (m.category === category ? 0.72 : 0.85);
+      }
+      if (isDuplicate) {
+        const mergedContent = cleaned.length >= m.content.length ? cleaned : m.content;
+        const mergedImp = Math.max(m.importance, imp);
+        await this.db
+          .prepare('UPDATE memories SET content = ?2, category = ?3, importance = ?4, updated_at = ?5 WHERE id = ?1')
+          .bind(m.id, mergedContent, category || m.category, mergedImp, ts)
+          .run();
+        return (await this.db.prepare('SELECT * FROM memories WHERE id = ?1').bind(m.id).first<MemoryRow>())!;
+      }
+    }
+
     const id = newId();
     await this.db
       .prepare(
-        "INSERT INTO memories (id, category, content, importance, tags, source, created_at) VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6)",
+        "INSERT INTO memories (id, category, content, importance, tags, source, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6, ?6)",
       )
-      .bind(id, category, content, Math.max(1, Math.min(5, importance)), source, nowIso())
+      .bind(id, category, cleaned, imp, source, ts)
       .run();
     return (await this.db.prepare('SELECT * FROM memories WHERE id = ?1').bind(id).first<MemoryRow>())!;
+  }
+
+  async updateMemory(
+    id: string,
+    patch: { content?: string; category?: string; importance?: number },
+  ): Promise<MemoryRow | null> {
+    const cur = await this.db.prepare('SELECT * FROM memories WHERE id = ?1').bind(id).first<MemoryRow>();
+    if (!cur) return null;
+    const content = typeof patch.content === 'string' && patch.content.trim() ? patch.content.trim().slice(0, 600) : cur.content;
+    const category = typeof patch.category === 'string' && patch.category.trim() ? patch.category.trim() : cur.category;
+    const importance = typeof patch.importance === 'number' ? Math.max(1, Math.min(5, patch.importance)) : cur.importance;
+    await this.db
+      .prepare('UPDATE memories SET content=?2, category=?3, importance=?4, updated_at=?5 WHERE id=?1')
+      .bind(id, content, category, importance, nowIso())
+      .run();
+    return this.db.prepare('SELECT * FROM memories WHERE id = ?1').bind(id).first<MemoryRow>();
   }
 
   async deleteMemory(id: string): Promise<boolean> {

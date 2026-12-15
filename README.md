@@ -34,10 +34,11 @@ A modular, Clean Architecture **agentic virtual assistant** inspired by [uezo/Ch
 - **Default Voice Engine (`voxcpm2`)**: Runs **OpenBMB VoxCPM2 (`mlx-community/VoxCPM2-8bit`)** natively on Apple Silicon via `mlx-audio` for warm, studio-grade 48 kHz natural Bahasa Indonesia & multilingual speech—with 5 built-in voice personas (`haerin_soft`, `haerin_cheerful`, `haerin_whisper`, `haerin_advisor`, `haerin_bilingual`) and optional zero-shot voice cloning.
 - **Fluent Speech-to-Text**: Configurable STT (`gemini`, `groq`, `openai`, or local `lfm3_audio`) for live browser mic input and Telegram voice notes.
 
-### 4. Auto-Call Task Alarms, Telegram BotFather & Proactive Reminders
-- **Real-Time Auto-Call & Deadline Alarms**: Cloudflare Workers 1-minute cron (`* * * * *`) + triple-redundant Web poller & exact-second scheduler automatically monitor active task deadlines (pre-deadline 15-minute alarm + exact deadline alarm) and custom reminders.
+### 4. Persistent Long-Term Memory, Recurring Routines & Auto-Call Alarms
+- **Persistent D1 Memory + Recurring Routines**: Long-term memories in Cloudflare D1 auto-deduplicate and link directly to persistent recurring reminders (`daily`, `weekdays`, `weekends`, `weekly`, `hourly`, `interval_minutes`) computed deterministically in `Asia/Makassar` (WITA). Recurring routines automatically roll over to their next occurrence across Web & Telegram instead of expiring after one alert, and can be created naturally via Web chat, Live Voice Call, Alerts UI, or Telegram (`/alarm daily 12:00 ...`, `/alarm every 2h ...`).
+- **Real-Time Auto-Call & Deadline Alarms**: Cloudflare Workers 1-minute cron (`* * * * *`) + triple-redundant Web poller & exact-second scheduler automatically monitor active task deadlines (pre-deadline 15-minute alarm + exact deadline alarm) and recurring routines.
 - **Interactive Web Auto-Call**: Plays a synthesized Web Audio polyphonic ringtone (+ mobile vibration & native OS Browser Notifications) with an incoming call overlay—clicking **Answer** immediately connects Rin's live voice call to brief you on the task, or tap **Snooze 10m** (re-arming both Web & Telegram) or **Done**.
-- **24/7 Telegram Integration**: Full text & natural voice-to-voice replies, `/alarm <minutes> <message>` quick alarms, inline **Answer Call** Mini App deep-link (`?autocall=1&alarm_id=...`), live **Snooze / Done** callback buttons, and Haerin voice-note alarm delivery with allowlist security (`TELEGRAM_ALLOWED_CHAT_IDS`).
+- **24/7 Telegram Integration**: Full text & natural voice-to-voice replies, `/alarm` one-shot & recurring commands, inline **Answer Call** Mini App deep-link (`?autocall=1&alarm_id=...`), live **Snooze / Done / Pause Routine** callback buttons, and Haerin voice-note alarm delivery with allowlist security (`TELEGRAM_ALLOWED_CHAT_IDS`).
 
 ---
 

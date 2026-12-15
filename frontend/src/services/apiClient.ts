@@ -123,10 +123,38 @@ export const apiClient = {
     remind_at?: string;
     kind?: string;
     ticket_id?: string | null;
+    recurrence?: string;
+    recurrence_time?: string | null;
+    recurrence_days?: number[];
+    interval_minutes?: number | null;
+    save_as_memory?: boolean;
   }) =>
     request<Reminder>('/api/v1/reminders', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  updateReminder: (
+    id: string,
+    patch: {
+      title?: string;
+      message?: string;
+      active?: boolean;
+      recurrence?: string;
+      recurrence_time?: string | null;
+      recurrence_days?: number[];
+      interval_minutes?: number | null;
+      remind_at?: string;
+    },
+  ) =>
+    request<Reminder>(`/api/v1/reminders/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteReminder: (id: string) =>
+    request<{ deleted: boolean }>(`/api/v1/reminders/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
 
   getReminder: (id: string) =>
@@ -190,7 +218,12 @@ export const apiClient = {
     }),
 
   completeReminder: (id: string) =>
-    request<{ status: string }>(`/api/v1/reminders/${encodeURIComponent(id)}/complete`, {
+    request<{
+      status: string;
+      rolled_over?: boolean;
+      next_remind_at?: string | null;
+      reminder?: Reminder | null;
+    }>(`/api/v1/reminders/${encodeURIComponent(id)}/complete`, {
       method: 'POST',
     }),
 

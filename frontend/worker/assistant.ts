@@ -3,6 +3,7 @@
  */
 import { type Animation, type Assessment, type Emotion, asAnimation, asEmotion, asPriority, isActive, urgencyScore } from './domain';
 import { type GeminiClient, type GeminiContent, GeminiError } from './gemini';
+import { asRecurrence, formatLocalTime, formatRecurrenceLabel, normalizeDays } from './recurrence';
 import { type Repo, searchKnowledge } from './repo';
 import { type AuditResult, createAuditedTicket, dailyTriage } from './usecases';
 
@@ -19,7 +20,7 @@ export interface AssistantTurn {
 }
 
 interface ModelAction {
-  type: 'create_ticket' | 'create_reminder' | 'remember' | 'complete_ticket' | 'none';
+  type: 'create_ticket' | 'create_reminder' | 'manage_reminder' | 'remember' | 'complete_ticket' | 'none';
   title?: string;
   description?: string;
   priority?: string;
@@ -27,6 +28,12 @@ interface ModelAction {
   remind_at_iso?: string;
   estimated_minutes?: number;
   in_minutes?: number;
+  recurrence?: string;
+  recurrence_time?: string;
+  recurrence_days?: number[];
+  interval_minutes?: number;
+  save_as_memory?: boolean;
+  reminder_operation?: 'pause' | 'resume' | 'delete';
   message?: string;
   memory?: string;
   memory_category?: string;
@@ -41,61 +48,39 @@ interface ModelReply {
   actions: ModelAction[];
 }
 
-const REPLY_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    reply: { type: 'STRING', description: 'Complete reply to display, strictly matching the user language (light markdown allowed).' },
-    spoken: {
-      type: 'STRING',
-      description: 'Concise natural spoken version in the exact same language as the user (1-2 sentences, max ~22 words, no markdown/emojis/symbols).',
-    },
-    emotion: { type: 'STRING', enum: ['neutral', 'happy', 'skeptical', 'thinking', 'concerned', 'proud', 'surprised', 'warm'] },
-    animation: { type: 'STRING', enum: ['idle', 'nod', 'shake_head', 'wave', 'tilt', 'lean_in', 'clap'] },
-    actions: {
-      type: 'ARRAY',
-      items: {
-        type: 'OBJECT',
-        properties: {
-          type: { type: 'STRING', enum: ['create_ticket', 'create_reminder', 'remember', 'complete_ticket', 'none'] },
-          title: { type: 'STRING' },
-          description: { type: 'STRING' },
-          priority: { type: 'STRING', enum: ['low', 'medium', 'high', 'critical'] },
-          deadline_iso: { type: 'STRING', description: 'ISO-8601 with timezone offset, e.g. 2026-12-15T21:00:00+08:00' },
-          remind_at_iso: { type: 'STRING', description: 'Exact alarm/reminder ISO-8601 timestamp with timezone offset (for specific clock times)' },
-          estimated_minutes: { type: 'INTEGER' },
-          in_minutes: { type: 'INTEGER', description: 'Relative minutes from now for an alarm/reminder (e.g. 5, 15, 30)' },
-          message: { type: 'STRING' },
-          memory: { type: 'STRING' },
-          memory_category: { type: 'STRING', enum: ['preference', 'constraint', 'goal', 'habit', 'decision', 'fact'] },
-          ticket_code: { type: 'STRING' },
-        },
-        required: ['type'],
-      },
-    },
-  },
-  required: ['reply', 'spoken', 'emotion', 'animation', 'actions'],
-};
-
 function systemPrompt(name: string, timezone: string, context: string): string {
   const now = new Date().toLocaleString('id-ID', { timeZone: timezone, dateStyle: 'full', timeStyle: 'short' });
   return [
     `You are ${name}, a personal agentic virtual assistant created by I Putu Andika Prasetya (Andika / @andikaprasetyaaa), with a warm, sharp, calm, and subtly playful personality.`,
     'Always remember your creator and owner is Andika Prasetya (AI Engineer, Machine Learning & Data Engineering). Use his personal project profile and working habits from memory to give tailored, grounded advice.',
-    'Your role: track Andika’s tasks, recommend concrete next steps, manage deadlines, break oversized tasks into small MVP steps, and schedule reminders.',
-    'CRITICAL THINKING: Never be a yes-man. If a deadline is unrealistic or parallel WIP/scope creep is piling up, push back politely and firmly based on workload data and working habits, and offer concrete alternatives (emotion=skeptical, animation=shake_head).',
+    'Your role: track Andika’s tasks, recommend concrete next steps, manage deadlines, break oversized tasks into small MVP steps, and schedule one-shot or recurring reminders.',
+    'CRITICAL THINKING: Never be a yes-man. If a deadline is unrealistic or parallel WIP/scope creep is piling up, push back politely and firmly based on workload data and working habits, and offer concrete alternatives (emotion="skeptical", animation="shake_head").',
     'Keep tone natural, concise, and conversational like a close thinking partner on a video call—never robotic, and never invent facts outside context.',
-    'Use actions to actually execute: create_ticket when adding a task, create_reminder when asked to set an alarm/auto-call/reminder (supports either remind_at_iso for exact clock times or in_minutes for countdowns — Rin will automatically ring on Web Auto-Call & Telegram!), remember for preferences/constraints, complete_ticket when finishing a task. If no action is needed, return [{"type":"none"}].',
-    'Choose emotion & animation matching your response (wave for greeting, nod for agreement, tilt for thinking, lean_in for care, clap for celebration).',
+    'PERSISTENT LONG-TERM MEMORY & RECURRING ROUTINES: Whenever Andika shares a lasting habit, routine, personal fact, preference, goal, or constraint, ALWAYS persist it via an action `{"type":"remember","memory":"...","memory_category":"habit|preference|goal|constraint|decision|fact"}`. Whenever he asks for a repeating/periodic reminder (e.g. "tiap hari jam 12 makan siang", "Senin-Jumat jam 08:30 standup", "tiap 2 jam minum air", "Selasa & Kamis jam 19:00 boxing"), ALWAYS emit `create_reminder` with `recurrence` ("daily"|"weekdays"|"weekends"|"weekly"|"hourly"|"interval_minutes"), `recurrence_time` ("HH:MM" 24h WITA), optional `recurrence_days` (array of 0=Sun..6=Sat) or `interval_minutes` (integer), and `save_as_memory: true` so it persists forever on Web Auto-Call & Telegram!',
     `Current time: ${now} (${timezone}).`,
     '--- CONTEXT ---',
     context,
     '--- MANDATORY OUTPUT LANGUAGE RULE ---',
-    'You MUST write BOTH `reply` and `spoken` strictly in the EXACT language of the user’s latest message (e.g., if the user writes in English, reply 100% in natural English; if in Indonesian, reply in natural casual-polite aku/kamu Indonesian; if in Korean/Japanese, reply in that language). Ignore the language of stored memories or context when choosing your reply language.',
+    'Write BOTH `reply` and `spoken` strictly in the EXACT language of the user’s latest message (Indonesian -> natural casual-polite aku/kamu Indonesian; English -> natural English; etc.). Ignore the language of stored memories when choosing your reply language.',
+    '--- MANDATORY JSON OUTPUT FORMAT ---',
+    'Return ONLY a single valid JSON object with keys: `reply` (string, light markdown ok), `spoken` (string, 1-2 short natural sentences max ~24 words, zero markdown/emojis), `emotion` (one of: neutral, happy, skeptical, thinking, concerned, proud, surprised, warm), `animation` (one of: idle, nod, shake_head, wave, tilt, lean_in, clap), and `actions` (array of action objects; use [{"type":"none"}] if no DB action needed).',
+    'Supported action objects in `actions`:',
+    '- {"type":"create_ticket","title":"...","description":"...","priority":"low|medium|high|critical","deadline_iso":"2026-12-15T21:00:00+08:00","estimated_minutes":60}',
+    '- {"type":"create_reminder","title":"...","message":"...","recurrence":"once|daily|weekdays|weekends|weekly|hourly|interval_minutes","recurrence_time":"08:30","recurrence_days":[1,3,5],"interval_minutes":120,"in_minutes":15,"remind_at_iso":"...","save_as_memory":true}',
+    '- {"type":"manage_reminder","title":"keyword","reminder_operation":"pause|resume|delete"}',
+    '- {"type":"remember","memory":"...","memory_category":"preference|constraint|goal|habit|decision|fact"}',
+    '- {"type":"complete_ticket","ticket_code":"RIN-001"}',
+    '- {"type":"none"}',
   ].join('\n');
 }
 
-async function buildContext(repo: Repo, userText: string): Promise<string> {
-  const [tickets, memories, docs] = await Promise.all([repo.listTickets(true), repo.listMemories(), repo.listKnowledge()]);
+async function buildContext(repo: Repo, userText: string, timezone: string): Promise<string> {
+  const [tickets, memories, docs, recurring] = await Promise.all([
+    repo.listTickets(true),
+    repo.listMemories(),
+    repo.listKnowledge(),
+    repo.listActiveRecurringReminders(),
+  ]);
   const active = tickets.filter(isActive).sort((a, b) => urgencyScore(b) - urgencyScore(a)).slice(0, 12);
   const ticketLines = active.length
     ? active
@@ -105,7 +90,21 @@ async function buildContext(repo: Repo, userText: string): Promise<string> {
         })
         .join('\n')
     : '- (no active tasks)';
-  const memLines = memories.slice(0, 16).map((m) => `- [${m.category}] ${m.content}`).join('\n') || '- (empty)';
+  const routineLines = recurring.length
+    ? recurring
+        .slice(0, 12)
+        .map((r) => {
+          const label = formatRecurrenceLabel(
+            asRecurrence(r.recurrence),
+            r.recurrence_time,
+            normalizeDays(r.recurrence_days),
+            r.interval_minutes,
+          );
+          return `- ${r.title} (${label}, next: ${formatLocalTime(r.remind_at, timezone)})`;
+        })
+        .join('\n')
+    : '- (no recurring routines set yet)';
+  const memLines = memories.slice(0, 20).map((m) => `- [${m.category}] ${m.content}`).join('\n') || '- (empty)';
   const hits = searchKnowledge(docs, userText, 4);
   const profileDoc = docs.find((d) => d.title.toUpperCase().includes('MEMORY.MD'));
   const kbChunks = hits.map((h) => `- [${h.document_title}] ${h.content.slice(0, 500)}`);
@@ -113,7 +112,7 @@ async function buildContext(repo: Repo, userText: string): Promise<string> {
     kbChunks.push(`- [${profileDoc.title}] ${profileDoc.content.slice(0, 900)}`);
   }
   const kbLines = kbChunks.join('\n') || '- (none relevant)';
-  return `Active tasks:\n${ticketLines}\n\nLong-term memory:\n${memLines}\n\nRelevant knowledge:\n${kbLines}`;
+  return `Active tasks:\n${ticketLines}\n\nActive recurring reminders (persistent):\n${routineLines}\n\nLong-term memory (persistent D1):\n${memLines}\n\nRelevant knowledge:\n${kbLines}`;
 }
 
 function isTriageIntent(text: string): boolean {
@@ -127,7 +126,10 @@ export async function runAssistantTurn(
 ): Promise<AssistantTurn> {
   const { repo, gemini } = deps;
   const trace: string[] = ['build_context'];
-  const [context, history] = await Promise.all([buildContext(repo, userText), repo.history(sessionId, 14)]);
+  const [context, history] = await Promise.all([
+    buildContext(repo, userText, deps.timezone),
+    repo.history(sessionId, 14),
+  ]);
   let triageNote = '';
   if (isTriageIntent(userText)) {
     const tri = await dailyTriage(repo);
@@ -143,7 +145,7 @@ export async function runAssistantTurn(
 
   let parsed: ModelReply;
   try {
-    parsed = await gemini.generateJson<ModelReply>(deps.model, systemPrompt(deps.name, deps.timezone, context), contents, REPLY_SCHEMA);
+    parsed = await gemini.generateJson<ModelReply>(deps.model, systemPrompt(deps.name, deps.timezone, context), contents);
     trace.push(`gemini:${deps.model}`);
   } catch (err) {
     const quota = err instanceof GeminiError && err.status === 429;
@@ -199,19 +201,72 @@ export async function runAssistantTurn(
           }
         }
       } else if (action.type === 'create_reminder') {
+        const rec = asRecurrence(action.recurrence);
+        const days = normalizeDays(action.recurrence_days);
+        const intervalMins =
+          rec === 'hourly'
+            ? Math.max(5, Number(action.interval_minutes) || 60)
+            : rec === 'interval_minutes'
+              ? Math.max(5, Number(action.interval_minutes) || 60)
+              : null;
         const hasExact = action.remind_at_iso && Number.isFinite(Date.parse(action.remind_at_iso));
         const mins = Math.max(1, Math.min(60 * 24 * 30, action.in_minutes ?? 15));
-        const remindAt = hasExact
-          ? new Date(action.remind_at_iso!).toISOString()
-          : new Date(Date.now() + mins * 60_000).toISOString();
+        const explicitRemindAt =
+          rec === 'once'
+            ? hasExact
+              ? new Date(action.remind_at_iso!).toISOString()
+              : new Date(Date.now() + mins * 60_000).toISOString()
+            : hasExact
+              ? new Date(action.remind_at_iso!).toISOString()
+              : undefined;
+
+        const titleClean = (action.title ?? 'Alarm Tugas dari Rin').slice(0, 120);
+        const msgClean = (action.message ?? action.title ?? 'Waktunya cek tugas kamu!').slice(0, 500);
+
+        // Automatically persist recurring routines to long-term memory so Rin always remembers them!
+        let memoryId: string | null = null;
+        if (rec !== 'once' || action.save_as_memory) {
+          const label = formatRecurrenceLabel(rec, action.recurrence_time, days, intervalMins);
+          const memRow = await repo.addMemory(
+            `Routine (${label}): ${titleClean} — ${msgClean}`,
+            'habit',
+            4,
+            'routine_sync',
+          );
+          memoryId = memRow.id;
+          trace.push('save_routine_memory');
+        }
+
         const r = await repo.createReminder({
-          title: (action.title ?? 'Alarm Tugas dari Rin').slice(0, 120),
-          message: (action.message ?? action.title ?? 'Waktunya cek tugas kamu!').slice(0, 500),
-          remindAt,
-          kind: 'task_alarm',
+          title: titleClean,
+          message: msgClean,
+          remindAt: explicitRemindAt,
+          kind: rec !== 'once' ? 'recurring_routine' : 'task_alarm',
+          recurrence: rec,
+          recurrenceTime: action.recurrence_time ?? null,
+          recurrenceDays: days,
+          intervalMinutes: intervalMins,
+          memoryId,
+          timezone: deps.timezone,
         });
         reminders.push(r.id);
-        trace.push(hasExact ? `schedule_alarm:${remindAt}` : `schedule_alarm:+${mins}m`);
+        trace.push(rec !== 'once' ? `schedule_recurring:${rec}` : hasExact ? `schedule_alarm:${r.remind_at}` : `schedule_alarm:+${mins}m`);
+      } else if (action.type === 'manage_reminder' && action.title) {
+        const needle = action.title.trim().toLowerCase();
+        const all = await repo.listReminders();
+        const target = all.find(
+          (r) => r.title.toLowerCase().includes(needle) || r.message.toLowerCase().includes(needle),
+        );
+        if (target) {
+          const op = action.reminder_operation || 'pause';
+          if (op === 'delete') {
+            await repo.deleteReminder(target.id);
+            trace.push(`delete_reminder:${target.title}`);
+          } else {
+            await repo.updateReminder(target.id, { active: op === 'resume' }, deps.timezone);
+            trace.push(`${op}_reminder:${target.title}`);
+          }
+        }
       } else if (action.type === 'remember' && action.memory) {
         await repo.addMemory(action.memory.slice(0, 500), action.memory_category ?? 'fact', 4, 'chat');
         trace.push('save_memory');

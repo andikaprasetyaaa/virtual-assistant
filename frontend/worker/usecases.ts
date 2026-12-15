@@ -3,6 +3,7 @@
  */
 import { type Assessment, type Priority, type Ticket, isActive, needsBreakdown, urgencyScore } from './domain';
 import { atomicBreakdown, evaluateTask } from './pushback';
+import { asRecurrence, formatRecurrenceLabel, normalizeDays } from './recurrence';
 import type { ReminderRow, Repo } from './repo';
 
 export interface AuditResult {
@@ -227,7 +228,13 @@ export async function scanBreakdownNudges(repo: Repo): Promise<{ nudges_created:
 }
 
 export function reminderEvent(r: ReminderRow): Record<string, unknown> {
-  const urgent = r.kind === 'deadline_due' || r.kind === 'deadline_soon' || r.kind === 'task_alarm';
+  const rec = asRecurrence(r.recurrence);
+  const days = normalizeDays(r.recurrence_days);
+  const urgent =
+    r.kind === 'deadline_due' ||
+    r.kind === 'deadline_soon' ||
+    r.kind === 'task_alarm' ||
+    r.kind === 'recurring_routine';
   return {
     type: 'proactive_notification',
     title: r.title,
@@ -237,6 +244,10 @@ export function reminderEvent(r: ReminderRow): Record<string, unknown> {
     ticket_id: r.ticket_id,
     reminder_id: r.id,
     remind_at: r.remind_at,
+    recurrence: rec,
+    recurrence_label: formatRecurrenceLabel(rec, r.recurrence_time, days, r.interval_minutes),
+    active: r.active === 1,
+    memory_id: r.memory_id,
     is_alarm: true,
   };
 }

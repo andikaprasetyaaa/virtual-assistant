@@ -7,6 +7,14 @@
 import { runAssistantTurn } from './assistant';
 import { isActive, urgencyScore } from './domain';
 import { GeminiClient, bytesToBase64, haerinVoiceStyle, resolveVoice } from './gemini';
+import {
+  type RecurrenceKind,
+  asRecurrence,
+  formatLocalTime,
+  formatRecurrenceLabel,
+  normalizeDays,
+  parseClockHHMM,
+} from './recurrence';
 import { type ReminderRow, Repo } from './repo';
 import { dailyTriage } from './usecases';
 
@@ -155,9 +163,19 @@ export async function sendTelegramAlarm(
   if (!token || chatIds.length === 0) return 0;
 
   const callUrl = `${origin.replace(/\/$/, '')}/?autocall=1&alarm_id=${encodeURIComponent(r.id)}`;
-  const isUrgent = r.kind === 'deadline_due' || r.kind === 'deadline_soon' || r.kind === 'task_alarm';
+  const rec = asRecurrence(r.recurrence);
+  const recLabel =
+    rec !== 'once'
+      ? formatRecurrenceLabel(rec, r.recurrence_time, normalizeDays(r.recurrence_days), r.interval_minutes)
+      : '';
+  const isUrgent =
+    r.kind === 'deadline_due' ||
+    r.kind === 'deadline_soon' ||
+    r.kind === 'task_alarm' ||
+    r.kind === 'recurring_routine';
   const header = isUrgent ? `📞 PANGGILAN ALARM RIN\n${r.title}` : `🔔 ${r.title}`;
-  const text = `${header}\n\n${r.message}\n\nKetuk tombol di bawah untuk langsung angkat panggilan suara bersama Rin.`;
+  const routineTag = recLabel ? `\n🔁 Jadwal Rutin: ${recLabel}` : '';
+  const text = `${header}${routineTag}\n\n${r.message}\n\nKetuk tombol di bawah untuk langsung angkat panggilan suara bersama Rin.`;
 
   const replyMarkup = {
     inline_keyboard: [
@@ -171,6 +189,9 @@ export async function sendTelegramAlarm(
         { text: '⏰ Snooze 10m', callback_data: `alarm_snooze:${r.id}:10` },
         { text: '✅ Selesai', callback_data: `alarm_done:${r.id}` },
       ],
+      ...(rec !== 'once'
+        ? [[{ text: '⏸ Pause Rutin Ini', callback_data: `alarm_pause:${r.id}` }]]
+        : []),
     ],
   };
 
@@ -255,10 +276,36 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
 
     if (data.startsWith('alarm_done:')) {
       const [, remId] = data.split(':');
-      if (remId) await repo.completeReminder(remId);
+      const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Makassar';
+      const doneRes = remId ? await repo.completeReminder(remId, timezone) : null;
       await tgApi(token, 'answerCallbackQuery', {
         callback_query_id: cq.id,
-        text: 'Alarm ditandai selesai!',
+        text: doneRes?.rolledOver ? 'Selesai! Jadwal rutin berikutnya aktif.' : 'Alarm ditandai selesai!',
+      });
+      if (cq.message) {
+        await tgApi(token, 'editMessageReplyMarkup', {
+          chat_id: chatId,
+          message_id: cq.message.message_id,
+          reply_markup: { inline_keyboard: [] },
+        });
+      }
+      const nextNote =
+        doneRes?.rolledOver && doneRes.nextRemindAt
+          ? `✅ Mantap! Jadwal rutin berikutnya otomatis aktif pada ${formatLocalTime(doneRes.nextRemindAt, timezone)} WITA.`
+          : '✅ Mantap, alarm sudah selesai. Fokus lanjut ke langkah berikutnya ya!';
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: nextNote,
+      });
+      return;
+    }
+
+    if (data.startsWith('alarm_pause:')) {
+      const [, remId] = data.split(':');
+      if (remId) await repo.updateReminder(remId, { active: false }, env.ASSISTANT_TIMEZONE || 'Asia/Makassar');
+      await tgApi(token, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: 'Jadwal rutin dijeda.',
       });
       if (cq.message) {
         await tgApi(token, 'editMessageReplyMarkup', {
@@ -269,7 +316,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
       }
       await tgApi(token, 'sendMessage', {
         chat_id: chatId,
-        text: '✅ Mantap, alarm sudah selesai. Fokus lanjut ke langkah berikutnya ya!',
+        text: '⏸ Jadwal rutin tersebut sudah dijeda. Kamu bisa aktifkan lagi kapan aja di Web atau chat aku.',
       });
       return;
     }
@@ -325,11 +372,87 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
 
   if (cmd === '/alarm') {
     const rest = rawText.replace(/^\/alarm(@\S+)?\s*/i, '').trim();
+    if (!rest) {
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text:
+          'Format /alarm:\n' +
+          '• Sekali: /alarm 5 Review PR backend\n' +
+          '• Tiap hari: /alarm daily 12:00 Makan siang\n' +
+          '• Sen–Jum: /alarm weekdays 14:00 Mulai kerja fokus\n' +
+          '• Berkala: /alarm every 2h Minum air & stretching',
+      });
+      return;
+    }
+
+    // 1) Recurring daily / weekdays / weekends: /alarm daily 12:00 Makan siang
+    const recClockMatch = /^(daily|weekdays|weekends)\s+(\d{1,2}[:.]\d{2})\s+(.+)$/i.exec(rest);
+    if (recClockMatch) {
+      const rec = asRecurrence(recClockMatch[1]) as RecurrenceKind;
+      const clock = parseClockHHMM(recClockMatch[2]);
+      const label = recClockMatch[3].trim();
+      if (clock) {
+        const hhmm = `${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`;
+        const recText = formatRecurrenceLabel(rec, hhmm);
+        const mem = await repo.addMemory(`Routine (${recText}): ${label}`, 'habit', 4, 'telegram');
+        const row = await repo.createReminder({
+          title: label.slice(0, 100),
+          message: `Waktunya "${label}"! Angkat panggilan untuk mulai bersama Rin.`,
+          kind: 'recurring_routine',
+          recurrence: rec,
+          recurrenceTime: hhmm,
+          memoryId: mem.id,
+          timezone,
+        });
+        await tgApi(token, 'sendMessage', {
+          chat_id: chatId,
+          text:
+            `🔁 Alarm Rutin & Memori Jangka Panjang tersimpan!\n` +
+            `• ${row.title}\n` +
+            `• Jadwal: ${recText} (WITA)\n` +
+            `• Berikutnya: ${formatLocalTime(row.remind_at, timezone)}`,
+          reply_markup: webAppReplyMarkup(origin),
+        });
+        return;
+      }
+    }
+
+    // 2) Periodic interval: /alarm every 2h Minum air   OR  /alarm every 45m Stretch
+    const everyMatch = /^every\s+(\d+)\s*(h|hr|jam|m|min|menit)\s+(.+)$/i.exec(rest);
+    if (everyMatch) {
+      const qty = Math.max(1, Number(everyMatch[1]));
+      const unit = everyMatch[2].toLowerCase();
+      const mins = unit.startsWith('h') || unit.startsWith('j') ? qty * 60 : Math.max(5, qty);
+      const label = everyMatch[3].trim();
+      const recText = formatRecurrenceLabel('interval_minutes', null, [], mins);
+      const mem = await repo.addMemory(`Routine (${recText}): ${label}`, 'habit', 4, 'telegram');
+      const row = await repo.createReminder({
+        title: label.slice(0, 100),
+        message: `Waktunya "${label}"! (${recText})`,
+        kind: 'recurring_routine',
+        recurrence: 'interval_minutes',
+        intervalMinutes: mins,
+        memoryId: mem.id,
+        timezone,
+      });
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text:
+          `🔁 Alarm Berkala & Memori Jangka Panjang tersimpan!\n` +
+          `• ${row.title}\n` +
+          `• Jadwal: ${recText}\n` +
+          `• Berikutnya: ${formatLocalTime(row.remind_at, timezone)}`,
+        reply_markup: webAppReplyMarkup(origin),
+      });
+      return;
+    }
+
+    // 3) One-shot countdown: /alarm 5 Cek deploy
     const m = /^(\d+)\s*(.*)$/.exec(rest);
     if (!m) {
       await tgApi(token, 'sendMessage', {
         chat_id: chatId,
-        text: 'Format: /alarm <menit> <pesan>\nContoh: /alarm 5 Review PR backend',
+        text: 'Format: /alarm <menit> <pesan> atau /alarm daily 12:00 <pesan>',
       });
       return;
     }
@@ -341,6 +464,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
       message: `Waktunya "${label}"! Angkat panggilan untuk langsung mulai bersama Rin.`,
       remindAt,
       kind: 'task_alarm',
+      timezone,
     });
     await tgApi(token, 'sendMessage', {
       chat_id: chatId,
@@ -383,18 +507,28 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
   }
 
   if (cmd === '/reminders') {
-    const rems = (await repo.listReminders()).filter((r) => r.status === 'pending' || r.status === 'snoozed');
+    const rems = (await repo.listReminders()).filter(
+      (r) => (r.status === 'pending' || r.status === 'snoozed') && r.active === 1,
+    );
     if (rems.length === 0) {
       await tgApi(token, 'sendMessage', {
         chat_id: chatId,
-        text: 'Belum ada pengingat aktif. Bilang aja misal "Ingatkan aku 30 menit lagi buat cek PR".',
+        text: 'Belum ada alarm/rutinitas aktif. Coba ketik "/alarm daily 12:00 Makan siang" atau chat langsung ke Rin!',
       });
       return;
     }
-    const lines = rems.slice(0, 12).map((r) => `• ${r.title} — ${r.remind_at.slice(0, 16).replace('T', ' ')} UTC\n  ${r.message}`);
+    const lines = rems.slice(0, 14).map((r) => {
+      const rec = asRecurrence(r.recurrence);
+      const badge =
+        rec !== 'once'
+          ? `🔁 [${formatRecurrenceLabel(rec, r.recurrence_time, normalizeDays(r.recurrence_days), r.interval_minutes)}] `
+          : '⏰ ';
+      return `• ${badge}${r.title}\n  Berikutnya: ${formatLocalTime(r.remind_at, timezone)} WITA`;
+    });
     await tgApi(token, 'sendMessage', {
       chat_id: chatId,
-      text: `Reminder Aktif (${rems.length}):\n\n${lines.join('\n')}`,
+      text: `Alarm & Rutinitas Aktif (${rems.length}):\n\n${lines.join('\n')}`,
+      reply_markup: webAppReplyMarkup(origin),
     });
     return;
   }

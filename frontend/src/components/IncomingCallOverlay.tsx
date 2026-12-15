@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Clock, Phone, PhoneIncoming, Volume2 } from 'lucide-react';
+import { Check, Clock, Phone, PhoneIncoming, Repeat, Volume2 } from 'lucide-react';
 import type { AvatarEmotion } from '../types/assistant';
 
 export interface IncomingAlarmData {
@@ -11,6 +11,7 @@ export interface IncomingAlarmData {
   ticket_id?: string | null;
   reminder_id?: string | null;
   remind_at?: string | null;
+  recurrence_label?: string | null;
 }
 
 interface IncomingCallOverlayProps {
@@ -64,6 +65,12 @@ export const IncomingCallOverlay: React.FC<IncomingCallOverlayProps> = ({
         <h3 className="mt-3 text-base font-semibold text-white leading-snug">
           {alarm.title}
         </h3>
+        {alarm.recurrence_label && alarm.recurrence_label !== 'Sekali' && (
+          <div className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-white/12 bg-white/[0.06] px-2.5 py-0.5 text-[10px] font-medium text-zinc-200">
+            <Repeat className="h-2.5 w-2.5" strokeWidth={1.8} />
+            <span>{alarm.recurrence_label}</span>
+          </div>
+        )}
         <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
           {alarm.message}
         </p>

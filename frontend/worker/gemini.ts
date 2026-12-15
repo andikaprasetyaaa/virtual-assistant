@@ -139,26 +139,37 @@ export class GeminiClient {
     throw lastErr;
   }
 
-  /** JSON-mode reasoning call returning the parsed object (fast 8.5s per-model cascade). */
-  async generateJson<T>(model: string, system: string, contents: GeminiContent[], schema: unknown): Promise<T> {
+  /** Fast JSON-mode reasoning call (avoids constrained-schema grammar stalls; ~1.2–1.8s). */
+  async generateJson<T>(model: string, system: string, contents: GeminiContent[], _schema?: unknown): Promise<T> {
     const { parts } = await this.generateWithCascade(
       uniqueModels(model, CHAT_MODEL_FALLBACKS),
       {
         systemInstruction: { parts: [{ text: system }] },
         contents,
         generationConfig: {
-          temperature: 0.75,
+          temperature: 0.7,
+          maxOutputTokens: 1024,
           responseMimeType: 'application/json',
-          responseSchema: schema,
         },
       },
-      8_500,
+      9_000,
     );
-    const text = parts
+    const raw = parts
       .filter((p) => !p.thought && typeof p.text === 'string')
       .map((p) => p.text ?? '')
-      .join('');
-    return JSON.parse(text) as T;
+      .join('')
+      .trim();
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    try {
+      return JSON.parse(cleaned) as T;
+    } catch {
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start !== -1 && end > start) {
+        return JSON.parse(cleaned.slice(start, end + 1)) as T;
+      }
+      throw new GeminiError('Gemini returned non-JSON response', 502);
+    }
   }
 
   /** Fast 1-shot speech synthesis via Gemini Live WebSocket (zero REST TTS 429 quota!). */

@@ -301,10 +301,14 @@ export const App: React.FC = () => {
         ticket_id?: string | null;
         reminder_id?: string | null;
         remind_at?: string | null;
+        recurrence_label?: string | null;
       },
       opts?: { forceOverlay?: boolean },
     ) => {
-      const dedupeKey = ev.reminder_id || `${ev.title}:${ev.message}`;
+      // Deduplicate per reminder occurrence (id + remind_at) so recurring routines ring cleanly every cycle!
+      const dedupeKey = ev.reminder_id
+        ? `${ev.reminder_id}@${ev.remind_at || ''}`
+        : `${ev.title}:${ev.message}`;
       if (!opts?.forceOverlay && seenAlarmIdsRef.current.has(dedupeKey)) return;
       seenAlarmIdsRef.current.add(dedupeKey);
 
@@ -350,6 +354,7 @@ export const App: React.FC = () => {
           ticket_id: ev.ticket_id,
           reminder_id: ev.reminder_id,
           remind_at: ev.remind_at,
+          recurrence_label: ev.recurrence_label,
         });
         alarmEngine.startRinging((blocked) => setRingtoneMutedByBrowser(blocked));
       } else if (voiceEnabledRef.current) {
@@ -393,7 +398,7 @@ export const App: React.FC = () => {
   // Exact-second client timer for the soonest upcoming pending/snoozed reminder
   useEffect(() => {
     const upcoming = reminders
-      .filter((r) => r.status === 'pending' || r.status === 'snoozed')
+      .filter((r) => (r.status === 'pending' || r.status === 'snoozed') && r.active !== false)
       .map((r) => ({ r, ms: Date.parse(r.remind_at) }))
       .filter((x) => Number.isFinite(x.ms))
       .sort((a, b) => a.ms - b.ms)[0];
@@ -851,7 +856,7 @@ export const App: React.FC = () => {
       setIncomingAlarm(null);
       setSubtitle(`Alarm "${alarm.title}" ditunda ${minutes} menit — Rin akan panggil lagi nanti.`);
       if (alarm.reminder_id) {
-        seenAlarmIdsRef.current.delete(alarm.reminder_id);
+        seenAlarmIdsRef.current.delete(`${alarm.reminder_id}@${alarm.remind_at || ''}`);
         void apiClient
           .snoozeReminder(alarm.reminder_id, minutes)
           .then(() => refreshWorkspace())
