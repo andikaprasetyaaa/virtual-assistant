@@ -17,12 +17,23 @@ import {
 } from 'lucide-react';
 import {
   HaerinCustom3DEngine,
-  HAERIN_STYLES,
-  STUDIO_LIGHT_MODES,
   type HaerinStyleId,
-  type HaerinStyleMeta,
-  type StudioLightMode,
 } from '../avatar/HaerinCustom3DEngine';
+import { Vrm3DHaerinEngine } from '../avatar/Vrm3DHaerinEngine';
+import {
+  LIVE2D_STYLES,
+  STUDIO_LIGHT_MODES,
+  VRM_STYLES,
+  getStyleMeta,
+  getStyleMode,
+  isVrmStyleId,
+  type AvatarEngineController,
+  type AvatarRenderMode,
+  type AvatarStyleId,
+  type AvatarStyleMeta,
+  type StudioLightMode,
+  type VrmStyleId,
+} from '../avatar/types';
 import type {
   AvatarAnimation,
   AvatarEmotion,
@@ -62,19 +73,20 @@ interface AvatarStageProps {
   isConnected: boolean;
   autoplayBlocked: boolean;
   cameraPreset: CameraPreset;
-  activeStyleId: HaerinStyleId;
+  activeStyleId: AvatarStyleId;
   lightMode: StudioLightMode;
   zenMode: boolean;
   subtitle: string;
   interimSpeech: string;
+  pendingCustomFile: { file: File; seq: number } | null;
   sampleLipSync: () => LipSyncFrame;
-  sceneRef: React.MutableRefObject<HaerinCustom3DEngine | null>;
-  onStyleInfo: (style: HaerinStyleMeta) => void;
-  onSelectStyle: (id: HaerinStyleId) => void;
+  sceneRef: React.MutableRefObject<AvatarEngineController | null>;
+  onStyleInfo: (style: AvatarStyleMeta) => void;
+  onSelectStyle: (id: AvatarStyleId) => void;
   onSelectCameraPreset: (preset: CameraPreset) => void;
   onCycleLightMode: () => void;
   onToggleZenMode: () => void;
-  onUploadGlb: (file: File) => void;
+  onUploadAvatarFile: (file: File) => void;
   onUnlockAudio: () => void;
   onTestVoice: () => void;
   onCycleEmotion: () => void;
@@ -94,6 +106,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
   zenMode,
   subtitle,
   interimSpeech,
+  pendingCustomFile,
   sampleLipSync,
   sceneRef,
   onStyleInfo,
@@ -101,7 +114,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
   onSelectCameraPreset,
   onCycleLightMode,
   onToggleZenMode,
-  onUploadGlb,
+  onUploadAvatarFile,
   onUnlockAudio,
   onTestVoice,
   onCycleEmotion,
@@ -111,6 +124,21 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
   sampleLipSyncRef.current = sampleLipSync;
   const onStyleInfoRef = useRef(onStyleInfo);
   onStyleInfoRef.current = onStyleInfo;
+
+  const renderMode: AvatarRenderMode = getStyleMode(activeStyleId);
+  const activeStyleIdRef = useRef(activeStyleId);
+  activeStyleIdRef.current = activeStyleId;
+  const cameraPresetRef = useRef(cameraPreset);
+  cameraPresetRef.current = cameraPreset;
+  const lightModeRef = useRef(lightMode);
+  lightModeRef.current = lightMode;
+  const emotionRef = useRef(emotion);
+  emotionRef.current = emotion;
+  const isThinkingRef = useRef(isThinking);
+  isThinkingRef.current = isThinking;
+  const isListeningRef = useRef(isListening);
+  isListeningRef.current = isListening;
+  const lastHandledFileSeqRef = useRef(0);
 
   const [loading, setLoading] = useState(true);
   const [topBarOpen, setTopBarOpen] = useState(true);
@@ -187,30 +215,72 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
     };
   }, [captionVisible, captionClosing, isSpeaking, subtitle, hideCaptionSmoothly]);
 
+  // Mount either True 3D VRM Engine (default) or Live2D 2.5D Engine cleanly on renderMode change!
   useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
-    const engine = new HaerinCustom3DEngine(
-      el,
-      () => sampleLipSyncRef.current(),
-      {
-        onStyleChanged: (style) => onStyleInfoRef.current(style),
-        onLoadingChange: (isLoading) => setLoading(isLoading),
-        onInteractionToast: (msg) => {
-          if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-          if (toastUnmountRef.current) window.clearTimeout(toastUnmountRef.current);
-          setToastClosing(false);
-          setInteractionToast(msg);
-          toastTimerRef.current = window.setTimeout(() => {
-            dismissReactionToast();
-          }, 2500);
+
+    const showToast = (msg: string) => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (toastUnmountRef.current) window.clearTimeout(toastUnmountRef.current);
+      setToastClosing(false);
+      setInteractionToast(msg);
+      toastTimerRef.current = window.setTimeout(() => {
+        dismissReactionToast();
+      }, 2500);
+    };
+
+    let engine: AvatarEngineController;
+    if (renderMode === '3d') {
+      const initialVrm: VrmStyleId = isVrmStyleId(activeStyleIdRef.current)
+        ? activeStyleIdRef.current
+        : 'vrm_noir';
+      engine = new Vrm3DHaerinEngine(
+        el,
+        () => sampleLipSyncRef.current(),
+        {
+          onStyleChanged: (style) => onStyleInfoRef.current(style),
+          onLoadingChange: (isLoading) => setLoading(isLoading),
+          onInteractionToast: showToast,
         },
-      },
-      activeStyleId,
-      cameraPreset,
-      lightMode,
-    );
+        initialVrm,
+        cameraPresetRef.current,
+        lightModeRef.current,
+      );
+    } else {
+      const initial2d: HaerinStyleId = !isVrmStyleId(activeStyleIdRef.current)
+        ? (activeStyleIdRef.current as HaerinStyleId)
+        : 'haerin_star';
+      const l2d = new HaerinCustom3DEngine(
+        el,
+        () => sampleLipSyncRef.current(),
+        {
+          onStyleChanged: (style) => onStyleInfoRef.current(getStyleMeta(style.id)),
+          onLoadingChange: (isLoading) => setLoading(isLoading),
+          onInteractionToast: showToast,
+        },
+        initial2d,
+        cameraPresetRef.current,
+        lightModeRef.current,
+      );
+      engine = {
+        setStyle: (id) => l2d.setStyle((isVrmStyleId(id) ? 'haerin_star' : id) as HaerinStyleId),
+        loadCustomFile: (file) => l2d.loadCustomFile(file),
+        setLightMode: (m) => l2d.setLightMode(m),
+        setEmotion: (em) => l2d.setEmotion(em),
+        setThinking: (t) => l2d.setThinking(t),
+        setListening: (l) => l2d.setListening(l),
+        triggerAnimation: (a) => l2d.triggerAnimation(a),
+        setCameraPreset: (p, imm) => l2d.setCameraPreset(p, imm),
+        dispose: () => l2d.dispose(),
+      };
+    }
+
+    engine.setEmotion(emotionRef.current);
+    engine.setThinking(isThinkingRef.current);
+    engine.setListening(isListeningRef.current);
     sceneRef.current = engine;
+
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (toastUnmountRef.current) window.clearTimeout(toastUnmountRef.current);
@@ -219,7 +289,17 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
       engine.dispose();
       sceneRef.current = null;
     };
-  }, [sceneRef, dismissReactionToast]);
+  }, [renderMode, sceneRef, dismissReactionToast]);
+
+  // Apply custom dropped/uploaded .vrm or portrait file once the right engine is active!
+  useEffect(() => {
+    if (!pendingCustomFile || pendingCustomFile.seq === lastHandledFileSeqRef.current) return;
+    const isVrmFile = /\.vrm$/i.test(pendingCustomFile.file.name);
+    if ((isVrmFile && renderMode === '3d') || (!isVrmFile && renderMode === '2d')) {
+      lastHandledFileSeqRef.current = pendingCustomFile.seq;
+      void sceneRef.current?.loadCustomFile(pendingCustomFile.file);
+    }
+  }, [pendingCustomFile, renderMode, sceneRef]);
 
   useEffect(() => {
     sceneRef.current?.setLightMode(lightMode);
@@ -249,21 +329,25 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
 
   const moodMeta = EMOTION_META[isThinking ? 'thinking' : emotion];
   const hideTop = zenMode || !topBarOpen;
-  const activeStyleShort = (
-    HAERIN_STYLES.find((s) => s.id === activeStyleId)?.name ?? 'Haerin Star Knit'
-  ).replace(/^Haerin\s+/, '');
+  const activeStyleMeta = getStyleMeta(activeStyleId);
+  const currentModeStyles = renderMode === '3d' ? VRM_STYLES : LIVE2D_STYLES;
 
   const cycleCameraMobile = () => {
     const idx = CAMERA_OPTIONS.findIndex((c) => c.id === cameraPreset);
     onSelectCameraPreset(CAMERA_OPTIONS[(idx + 1) % CAMERA_OPTIONS.length].id);
   };
 
+  const handleSwitchMode = (target: AvatarRenderMode) => {
+    if (target === renderMode) return;
+    onSelectStyle(target === '3d' ? 'vrm_noir' : 'haerin_star');
+  };
+
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
     const file = e.dataTransfer.files?.[0];
-    if (file && /\.(png|jpe?g|webp)$/i.test(file.name)) {
-      onUploadGlb(file);
+    if (file && /\.(vrm|png|jpe?g|webp)$/i.test(file.name)) {
+      onUploadAvatarFile(file);
     }
   };
 
@@ -277,13 +361,13 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
     >
-      {/* Live2D WebGL2 Canvas */}
+      {/* True 3D VRM / Live2D WebGL2 Canvas */}
       <div ref={mountRef} className="h-full w-full" />
 
       {dragOver && (
-        <div className="pointer-events-none absolute inset-4 z-30 flex items-center justify-center rounded-3xl border border-dashed border-white/40 bg-black/50 backdrop-blur-sm">
+        <div className="pointer-events-none absolute inset-4 z-30 flex items-center justify-center rounded-3xl border border-dashed border-white/40 bg-black/55 backdrop-blur-sm">
           <p className="px-4 text-center text-sm font-medium text-white">
-            Lepaskan gambar portrait (.png / .jpg / .webp) untuk Live2D custom
+            Lepaskan model 3D (.vrm) atau portrait (.png / .jpg / .webp)
           </p>
         </div>
       )}
@@ -292,7 +376,9 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/40 backdrop-blur-xs">
           <div className="flex items-center gap-2.5 rounded-full border border-white/15 bg-black/75 px-4 py-2 shadow-2xl">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-white/80" strokeWidth={1.8} />
-            <span className="text-xs font-medium text-white/85">Memuat Live2D…</span>
+            <span className="text-xs font-medium text-white/85">
+              {renderMode === '3d' ? 'Memuat 3D VRM…' : 'Memuat Live2D…'}
+            </span>
           </div>
         </div>
       )}
@@ -333,7 +419,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
         </button>
       </div>
 
-      {/* Responsive Collapsible Top HUD (1 crisp row on Galaxy S22 Ultra & iPhone, full pills on Desktop!) */}
+      {/* Responsive Collapsible Top HUD (1 crisp row on Galaxy S22 Ultra & iPhone, full pills on Desktop) */}
       <div
         className={`pointer-events-none absolute top-[max(0.75rem,env(safe-area-inset-top))] left-3 right-12 sm:top-4 sm:left-4 md:right-28 z-20 flex flex-wrap items-start justify-between gap-2 transition-all duration-400 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           hideTop
@@ -341,7 +427,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             : 'translate-y-0 opacity-100 blur-0'
         }`}
       >
-        {/* Mobile (< md): Compact Style Dropdown Pill */}
+        {/* Mobile (< md): Compact Dual-Mode Dropdown Pill */}
         <div className={`relative md:hidden ${hideTop ? 'pointer-events-none' : 'pointer-events-auto'}`}>
           <button
             type="button"
@@ -354,7 +440,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
                 isConnected ? 'bg-emerald-400' : 'bg-zinc-500'
               }`}
             />
-            <span className="max-w-[92px] truncate">{activeStyleShort}</span>
+            <span className="max-w-[96px] truncate">{activeStyleMeta.shortName}</span>
             <ChevronDown
               className={`h-3 w-3 text-white/55 transition-transform ${
                 mobileStyleMenuOpen ? 'rotate-180' : ''
@@ -364,8 +450,11 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
           </button>
 
           {mobileStyleMenuOpen && !hideTop && (
-            <div className="rin-anim-pill-pop absolute left-0 top-10 z-40 flex w-40 flex-col gap-0.5 rounded-2xl border border-white/12 bg-zinc-950/92 p-1.5 shadow-2xl backdrop-blur-2xl">
-              {HAERIN_STYLES.map((style) => (
+            <div className="rin-anim-pill-pop absolute left-0 top-10 z-40 flex w-44 flex-col gap-0.5 rounded-2xl border border-white/12 bg-zinc-950/94 p-1.5 shadow-2xl backdrop-blur-2xl">
+              <span className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                3D VRM · 360°
+              </span>
+              {VRM_STYLES.map((style) => (
                 <button
                   key={style.id}
                   type="button"
@@ -373,20 +462,41 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
                     onSelectStyle(style.id);
                     setMobileStyleMenuOpen(false);
                   }}
-                  className={`rounded-xl px-3 py-2 text-left text-xs font-medium transition cursor-pointer ${
+                  className={`rounded-xl px-3 py-1.5 text-left text-xs font-medium transition cursor-pointer ${
                     activeStyleId === style.id
                       ? 'bg-white text-zinc-950'
                       : 'text-white/75 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  {style.name.replace(/^Haerin\s+/, '')}
+                  {style.shortName}
+                </button>
+              ))}
+              <div className="my-1 border-t border-white/10" />
+              <span className="px-2.5 pt-0.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Live2D · 2.5D
+              </span>
+              {LIVE2D_STYLES.map((style) => (
+                <button
+                  key={style.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectStyle(style.id);
+                    setMobileStyleMenuOpen(false);
+                  }}
+                  className={`rounded-xl px-3 py-1.5 text-left text-xs font-medium transition cursor-pointer ${
+                    activeStyleId === style.id
+                      ? 'bg-white text-zinc-950'
+                      : 'text-white/75 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {style.shortName}
                 </button>
               ))}
             </div>
           )}
         </div>
 
-        {/* Desktop (md+): Inline Monochrome Style Switcher */}
+        {/* Desktop (md+): Monochrome 3D / 2D Toggle + Active Mode Style Pills */}
         <div
           className={`hidden md:flex items-center gap-0.5 rounded-full border border-white/12 bg-black/52 p-1 backdrop-blur-2xl shadow-lg ${
             hideTop ? 'pointer-events-none' : 'pointer-events-auto'
@@ -394,11 +504,34 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
         >
           <span
             title={isConnected ? 'Terhubung' : 'Offline'}
-            className={`ml-2 mr-1.5 inline-flex h-1.5 w-1.5 rounded-full ${
+            className={`ml-2 mr-1 inline-flex h-1.5 w-1.5 rounded-full ${
               isConnected ? 'bg-emerald-400' : 'bg-zinc-500'
             }`}
           />
-          {HAERIN_STYLES.map((style) => (
+          <button
+            type="button"
+            onClick={() => handleSwitchMode('3d')}
+            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold tracking-wide transition cursor-pointer focus:outline-none ${
+              renderMode === '3d'
+                ? 'bg-white/18 text-white'
+                : 'text-white/45 hover:text-white/85'
+            }`}
+          >
+            3D
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSwitchMode('2d')}
+            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold tracking-wide transition cursor-pointer focus:outline-none ${
+              renderMode === '2d'
+                ? 'bg-white/18 text-white'
+                : 'text-white/45 hover:text-white/85'
+            }`}
+          >
+            2D
+          </button>
+          <span className="mx-1 h-3.5 w-px bg-white/12" />
+          {currentModeStyles.map((style) => (
             <button
               key={style.id}
               type="button"
@@ -409,7 +542,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
                   : 'text-white/65 hover:bg-white/10 hover:text-white'
               }`}
             >
-              {style.name.replace(/^Haerin\s+/, '')}
+              {style.shortName}
             </button>
           ))}
         </div>
@@ -436,7 +569,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             <button
               type="button"
               onClick={onTestVoice}
-              title="Putar sampel suara Haerin"
+              title="Putar sampel suara Rin"
               className="flex h-8 w-8 sm:w-auto items-center justify-center sm:gap-1.5 rounded-full border border-white/12 bg-black/52 sm:px-3 text-[11px] font-medium text-white/85 backdrop-blur-2xl transition hover:bg-black/72 hover:text-white cursor-pointer focus:outline-none"
             >
               <AudioLines className="h-3.5 w-3.5 text-white/80" strokeWidth={1.7} />

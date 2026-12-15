@@ -1,6 +1,6 @@
-# RIN — Agentic Live2D Virtual Assistant
+# RIN — Agentic 3D VRM & Live2D Virtual Assistant
 
-A modular, Clean Architecture **agentic virtual assistant** inspired by [uezo/ChatdollKit](https://github.com/uezo/ChatdollKit), featuring an interactive **stylized anime portrait Live2D 2.5D WebGL2 video-call studio**, real-time sub-second **Gemini Live** & local **48 kHz MLX** natural voice, **Google ADK** multi-agent orchestration, **LangGraph** stateful workflows, long-term memory, extensible RAG knowledge base, proactive scheduling, automatic **multilingual adaptation** (responds in whatever language you use), and 24/7 **Telegram BotFather** integration.
+A modular, Clean Architecture **agentic virtual assistant** inspired by [uezo/ChatdollKit](https://github.com/uezo/ChatdollKit), featuring a dual-mode **True 360° 3D VRM & Live2D 2.5D WebGL2 video-call studio**, real-time sub-second **Gemini Live** & local **48 kHz MLX** natural voice, **Google ADK** multi-agent orchestration, **LangGraph** stateful workflows, long-term memory, extensible RAG knowledge base, proactive scheduling, automatic **multilingual adaptation** (responds in whatever language you use), and 24/7 **Telegram BotFather** integration.
 
 ---
 
@@ -18,17 +18,13 @@ A modular, Clean Architecture **agentic virtual assistant** inspired by [uezo/Ch
   - **Atomic Task Breakdown** (dependency-aware sub-step planner)
   - **Daily Priority Triage** (morning focus plan & evening review)
 
-### 2. Stylized Anime Portrait Single-Mesh Live2D 2.5D Studio (Web + Telegram Mini App)
-- Built in pure Three.js WebGL2 GLSL ([`HaerinCustom3DEngine.ts`](frontend/src/avatar/HaerinCustom3DEngine.ts)) with **zero multi-image cross-fade ghosting** and **4 switchable cel-shaded anime portrait styles** inspired by Haerin under [`frontend/public/live2d/`](frontend/public/live2d/):
-  - **Haerin Star Knit** *(default, thigh-up)*
-  - **Haerin Pink Beanie** *(thigh-up)*
-  - **Haerin Parted Chic** *(editorial bust)*
-  - **Haerin Cozy Knit** *(editorial bust)*
-- **Real-Time 60 FPS Animation**:
-  - 96×128 anatomical depth-relief mesh with smooth 2.5D parallax, natural breathing, neck-joint head tilt, and spring-damped flowing hair physics
-  - Living iris gaze tracking & autonomous micro-saccades, snappy skin-matched double blinking, playful wink, joyful `^ ^` headpat reaction with floating hearts, and 8 live facial emotions (`warm`, `happy`, `proud`, `thinking`, `skeptical`, `concerned`, `surprised`, `neutral`)
-  - Single-mesh 5-vowel lip-sync synchronized to live audio spectrum + instant **Barge-In Interrupt**
-  - Interactive touch controls (click head for headpat, click body to cycle poses, drag for 2.5D parallax, camera presets: `Portrait`, `Close-Up`, `Full View`, and drag-and-drop custom portrait support)
+### 2. True 360° 3D VRM & Live2D 2.5D Studio (Web + Telegram Mini App)
+- **True 360° 3D VRM Engine (Default)** ([`Vrm3DHaerinEngine.ts`](frontend/src/avatar/Vrm3DHaerinEngine.ts)) powered by Three.js + `@pixiv/three-vrm` + `@pixiv/three-vrm-animation` with web-optimized models under [`frontend/public/models/`](frontend/public/models/):
+  - **3D Noir** *(default)* — glossy dark hair, bangs, expressive anime eyes, MToon cel-shading, and native `SpringBone` hair/outfit physics
+  - **3D Y2K Star** *(VRM 1.0)* — twin-tails, star hairpins, choker, and full `VRMC_springBone` physics
+  - **3-Layer Human Motion (60 FPS)**: `.vrma` base idle mocap + additive audio-driven conversational arm/hand/torso gestures + split head/neck gaze tracking, `VRM.lookAt` micro-saccades, double blinking, 8 live emotions, and 5-vowel real-time lip-sync (`aa / ih / ou / ee / oh`)
+  - **Interactive 360° Touch & Custom `.vrm` Drop**: Smooth damped `OrbitControls` (drag 360°, pinch/scroll zoom, double-click reset), headpat interaction with floating hearts, `Portrait` / `Close-Up` / `Full` responsive camera framing, and instant drag-and-drop support for any custom `.vrm` file
+- **Classic Live2D 2.5D Mode** ([`HaerinCustom3DEngine.ts`](frontend/src/avatar/HaerinCustom3DEngine.ts)) switchable in 1 click with 4 bespoke anime styles (`Star Knit`, `Pink Beanie`, `Parted Chic`, `Cozy Knit`) and custom portrait image drop-in support.
 
 ### 3. Local 48 kHz Natural Neural Voice (Zero Robotic TTS)
 - **Default Voice Engine (`voxcpm2`)**: Runs **OpenBMB VoxCPM2 (`mlx-community/VoxCPM2-8bit`)** natively on Apple Silicon via `mlx-audio` for warm, studio-grade 48 kHz natural Bahasa Indonesia & multilingual speech—with 5 built-in voice personas (`haerin_soft`, `haerin_cheerful`, `haerin_whisper`, `haerin_advisor`, `haerin_bilingual`) and optional zero-shot voice cloning.
@@ -50,12 +46,14 @@ A modular, Clean Architecture **agentic virtual assistant** inspired by [uezo/Ch
 │   │   ├── infrastructure/      # SQLite async repos, VoxCPM2 MLX voice, STT, Telegram BotFather, RAG
 │   │   └── interfaces/          # FastAPI REST endpoints & real-time WebSocket video-call hub
 │   └── tests/                   # Async pytest suite (REST, WebSocket, ADK, LangGraph, voice, Telegram)
-├── frontend/                    # React 19 · TypeScript · Tailwind v4 · Three.js WebGL2
+├── frontend/                    # React 19 · TypeScript · Tailwind v4 · Three.js WebGL2 · Cloudflare Workers
+│   ├── public/models/           # Web-optimized 3D VRM models (rin_noir, rin_y2k) & idle_loop.vrma mocap
 │   ├── public/live2d/           # Alpha-matted Live2D character sheets, depth maps, thumbnails & rigs
+│   ├── worker/                  # Cloudflare Worker edge backend, D1 SQLite, Gemini Live WS relay, Telegram webhook
 │   └── src/
-│       ├── avatar/              # Single-mesh Live2D 2.5D GLSL WebGL2 engine
+│       ├── avatar/              # Dual-mode 3D VRM (MToon + SpringBone + VRMA) & Live2D 2.5D WebGL2 engines
 │       ├── components/          # Video-call stage, cockpit drawer, ticket/reminder/memory/knowledge UI
-│       └── services/            # REST client, WebSocket client, Web Audio 5-vowel lip-sync analyzer
+│       └── services/            # REST client, WebSocket client, Gemini Live voice call & Web Audio lip-sync
 ├── scripts/
 │   ├── dev.sh                   # One-command backend + frontend launcher
 │   └── prepare_live2d_haerin.py # Alpha matting, depth map & sub-pixel facial landmark calibration pipeline

@@ -5,13 +5,14 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   optimizeDeps: {
-    include: ['three'],
+    include: ['three', '@pixiv/three-vrm', '@pixiv/three-vrm-animation'],
   },
   build: {
     rollupOptions: {
       output: {
         manualChunks: {
           'three-vendor': ['three'],
+          'vrm-vendor': ['@pixiv/three-vrm', '@pixiv/three-vrm-animation'],
           'react-vendor': ['react', 'react-dom', 'lucide-react'],
         },
       },

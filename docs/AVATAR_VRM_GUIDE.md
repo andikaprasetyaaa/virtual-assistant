@@ -1,20 +1,31 @@
-# RIN Stylized Anime Live2D 2.5D Studio & Natural Voice Architecture
+# RIN Dual-Mode 3D VRM & Live2D 2.5D Studio Architecture
 
-RIN runs a **Single-Mesh WebGL2 Live2D 2.5D Studio Engine** ([`HaerinCustom3DEngine.ts`](../frontend/src/avatar/HaerinCustom3DEngine.ts)) built in pure Three.js GLSL (**zero VRM/clay 3D dolls** and **zero multi-image cross-fade ghosting**), delivering crisp **cel-shaded digital anime illustration** fidelity paired with sub-second **Gemini Live** cloud audio (plus optional local **48 kHz studio-quality neural voice** via `mlx-community/VoxCPM2-8bit` on Apple Silicon MLX), automatically adapting to whichever language the user speaks or writes.
+RIN runs a **dual-mode WebGL2 anime avatar studio** combining a **True 360° 3D VRM Engine** ([`Vrm3DHaerinEngine.ts`](../frontend/src/avatar/Vrm3DHaerinEngine.ts)) as the default experience with a classic **Single-Mesh Live2D 2.5D Engine** ([`HaerinCustom3DEngine.ts`](../frontend/src/avatar/HaerinCustom3DEngine.ts)), both sharing the unified [`AvatarEngineController`](../frontend/src/avatar/types.ts) contract and paired with sub-second **Gemini Live** streaming audio (plus optional local **48 kHz MLX** neural voice), automatically matching whichever language the user speaks or writes.
 
-## 4 Bespoke Anime Portrait Live2D Styles
+## 1. True 360° 3D VRM Mode (Default)
 
-Prepared and sub-pixel landmark-calibrated via [`prepare_live2d_haerin.py`](../scripts/prepare_live2d_haerin.py), generating clean alpha-matted RGBA sheets (`character.png`), anatomical depth-relief heightmaps (`depth.png`), thumbnails (`thumb.jpg`), and facial landmark rigs (`rig.json`) under `frontend/public/live2d/`:
+Built with Three.js, `@pixiv/three-vrm`, and `@pixiv/three-vrm-animation` under [`frontend/public/models/`](../frontend/public/models/):
 
-1. **`haerin_star`** *(Default — Star Knit, Thigh-Up)* — Long glossy jet-black hair, airy wispy bangs, feline eyes, delicate silver star pendant, black knit top with white trim & crisp white chest star, dark indigo denim, and fine gold bracelets.
-2. **`haerin_beanie`** *(Pink Beanie, Thigh-Up)* — Pastel ribbed pink knit beanie (`W-A` patch), star hairpins, bouncing chestnut twin-tails, starry lavender-brown cat-eyes, metallic silver choker with pastel-pink golden-gem flower, open white sporty zip hoodie, and sky-blue pleated skirt.
-3. **`haerin_chic`** *(Parted Chic, Editorial Bust)* — Center-parted sleek jet-black hair, pearl ear cuff, mandarin-collar ivory pleated blouse, and cream tweed cardigan with crisp black lapel.
-4. **`haerin_cozy`** *(Cozy Knit, Editorial Bust)* — Soft curtain bangs, silver crescent-moon pendant, and cream cable-knit cardigan.
+- **`vrm_noir`** *(Default — 3D Noir, 6.5 MB web-optimized)* — Long glossy indigo-black hair, bangs, porcelain skin, expressive amber-dark anime eyes, crisp MToon cel-shading, and native `SpringBone` hair/skirt physics.
+- **`vrm_y2k`** *(3D Y2K Star, VRM 1.0, 11.8 MB web-optimized)* — Dark purple-black twin-tails, star hairpins, choker, sparkling starry eyes, and full `VRMC_springBone` physics.
+- **Custom `.vrm` Drag-and-Drop**: Drop any `.vrm` file (VRM 0.x or VRM 1.0, e.g., exported from VRoid Studio) onto the stage or upload via Settings to animate immediately with automatic VRM 0.x/1.0 orientation and bone-axis normalization.
 
-## Single-Mesh Live2D 2.5D WebGL2 Pipeline
+### 3-Layer Silky Human Motion System (60 FPS)
 
-- **96×128 Anatomical Depth-Relief Mesh**: Smooth 2.5D head turn, subtle breathing ribcage lift, independent neck-joint head tilt/nod, articulated shoulder/arm/forearm conversational motion, and live spring-damped flowing hair physics driven by head velocity.
-- **Zero-Ghosting 5-Vowel Lip-Sync**: Real-time GLSL jaw & lower-lip warp synchronized at 60 FPS to live audio spectrum (`aa / ih / ou / ee / oh`), revealing a clean stylized anime mouth interior without ever cross-fading multiple face images.
-- **Autonomous Human Motion & Expressive Eyes**: 60 FPS iris gaze tracking + natural eye saccades, organic double-blinking with curved lashes, spontaneous posture/shoulder shifts and conversational hand gestures while speaking, attentive listening nods, joyful `^ ^` eyes on headpat, and asymmetrical skeptical eyebrow arch during critical pushback.
-- **3-Point Luminous Studio Stage**: Switchable `Studio Light`, `Daylight`, and `Golden Hour` lighting, mood-reactive starlight backdrop, rotating orbital halo ring, and floating bokeh motes.
-- **Responsive Camera & Touch**: Dynamic aspect-aware framing from compact mobile (`360px` / Galaxy S22 Ultra) to ultrawide desktop, gentle 2.5D drag parallax, double-click reset, and `Portrait` / `Close-Up` / `Full` camera presets.
+1. **Layer 1 — Base Mocap Idle (`.vrma`)**: Loads [`idle_loop.vrma`](../frontend/public/models/idle_loop.vrma) into `THREE.AnimationMixer`, auto-centered horizontally to world `(0, 0)` with softened head/neck yaw so RIN stays centered and maintains warm video-call eye contact across desktop and mobile viewports.
+2. **Layer 2 — Additive Conversational Gestures**: Audio-driven upper/lower arm, shoulder, chest, and hand emphasis synced live to voice energy, attentive forward lean while listening, contemplative thinking poise, natural outward arm clearance, and triggered gestures (`wave`, `nod`, `shake_head`, `tilt`, `lean_in`, `clap`, and raycasted headpat with floating hearts).
+3. **Layer 3 — Face, Gaze, Lip-Sync & SpringBone Physics**: 60/40 split head/neck pointer tracking, `VRM.lookAt` micro-saccades, organic single/double blinking, smooth 8-emotion blending (`warm`, `happy`, `proud`, `thinking`, `skeptical`, `concerned`, `surprised`, `neutral`), real-time 60 FPS 5-vowel lip-sync (`aa`, `ih`, `ou`, `ee`, `oh`), and native `SpringBone` hair/clothing physics.
+
+### Studio Lighting & 360° Camera
+
+- **3-Point MToon Studio Lighting**: Switchable `Studio Light`, `Daylight`, and `Golden Hour` presets with sRGB-calibrated celestial backdrop gradient, rotating orbital halo ring, soft bokeh stardust, and contact shadow.
+- **Full 360° Damped OrbitControls**: Touch pinch-zoom and horizontal 360° orbit, double-click camera reset, and exact aspect-aware framing (`Portrait`, `Close-Up`, `Full`) calibrated for mobile (`360px` / Galaxy S22 Ultra), tablet, and widescreen desktop.
+
+## 2. Classic Live2D 2.5D Mode
+
+Switchable with a single tap (`2D` toggle in the top bar or via Settings) with 4 bespoke anime portrait styles prepared under `frontend/public/live2d/` via [`prepare_live2d_haerin.py`](../scripts/prepare_live2d_haerin.py):
+
+1. **`haerin_star`** *(Star Knit, Thigh-Up)* — Long jet-black hair, airy wispy bangs, silver star pendant, black knit top with crisp white star.
+2. **`haerin_beanie`** *(Pink Beanie, Thigh-Up)* — Pastel ribbed pink knit beanie, star hairpins, chestnut twin-tails, flower choker, white zip hoodie.
+3. **`haerin_chic`** *(Parted Chic, Editorial Bust)* — Center-parted jet-black hair, ivory pleated blouse, cream tweed cardigan.
+4. **`haerin_cozy`** *(Cozy Knit, Editorial Bust)* — Soft curtain bangs, silver crescent-moon pendant, cream cable-knit cardigan.

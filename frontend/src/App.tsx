@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  HaerinCustom3DEngine,
-  HaerinStyleId,
-  HaerinStyleMeta,
-  StudioLightMode,
-} from './avatar/HaerinCustom3DEngine';
+import {
+  getStyleMode,
+  isAvatarStyleId,
+  type AvatarEngineController,
+  type AvatarStyleId,
+  type AvatarStyleMeta,
+  type StudioLightMode,
+} from './avatar/types';
 import { AvatarStage } from './components/AvatarStage';
 import { CallControls } from './components/CallControls';
 import { CockpitDrawer } from './components/CockpitDrawer';
@@ -55,16 +57,18 @@ export const App: React.FC = () => {
   const audioEngine = useMemo(() => new NaturalAudioEngine(), []);
   const voiceInput = useMemo(() => new VoiceInputController(), []);
   const liveCall = useMemo(() => new LiveVoiceCallClient(), []);
-  const sceneRef = useRef<HaerinCustom3DEngine | null>(null);
+  const sceneRef = useRef<AvatarEngineController | null>(null);
   const socketRef = useRef<CallSocketClient | null>(null);
 
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
-  const initialStyle = useMemo<HaerinStyleId>(() => {
+  const initialStyle = useMemo<AvatarStyleId>(() => {
     const s = urlParams.get('style');
-    if (s === 'haerin_star' || s === 'haerin_beanie' || s === 'haerin_chic' || s === 'haerin_cozy') {
+    if (isAvatarStyleId(s)) {
       return s;
     }
-    return 'haerin_star';
+    const mode = urlParams.get('mode');
+    if (mode === '2d') return 'haerin_star';
+    return 'vrm_noir';
   }, [urlParams]);
   const initialCam = useMemo<CameraPreset>(() => {
     const c = urlParams.get('cam');
@@ -93,7 +97,8 @@ export const App: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState(() => urlParams.get('drawer') === '1');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initialCam);
-  const [activeStyleId, setActiveStyleId] = useState<HaerinStyleId>(initialStyle);
+  const [activeStyleId, setActiveStyleId] = useState<AvatarStyleId>(initialStyle);
+  const [pendingCustomFile, setPendingCustomFile] = useState<{ file: File; seq: number } | null>(null);
   const [lightMode, setLightMode] = useState<StudioLightMode>(initialLight);
   const [zenMode, setZenMode] = useState(() => urlParams.get('zen') === '1');
 
@@ -669,17 +674,29 @@ export const App: React.FC = () => {
     [audioEngine, selectedVoice, voiceEnabled],
   );
 
-  const handleSelectStyle = useCallback((id: HaerinStyleId) => {
-    setActiveStyleId(id);
-    void sceneRef.current?.setStyle(id);
+  const handleSelectStyle = useCallback((id: AvatarStyleId) => {
+    setActiveStyleId((prev) => {
+      // Only call setStyle directly when staying inside the same render engine (3D<->3D or 2D<->2D)
+      if (getStyleMode(prev) === getStyleMode(id)) {
+        void sceneRef.current?.setStyle(id);
+      }
+      return id;
+    });
   }, []);
 
-  const handleStyleInfo = useCallback((style: HaerinStyleMeta) => {
+  const handleStyleInfo = useCallback((style: AvatarStyleMeta) => {
     setActiveStyleId(style.id);
   }, []);
 
-  const handleUploadGlb = useCallback((file: File) => {
-    void sceneRef.current?.loadCustomGlbFile(file);
+  const handleUploadAvatarFile = useCallback((file: File) => {
+    const isVrm = /\.vrm$/i.test(file.name);
+    setActiveStyleId((prev) => {
+      const currentMode = getStyleMode(prev);
+      if (isVrm && currentMode !== '3d') return 'vrm_noir';
+      if (!isVrm && currentMode !== '2d') return 'haerin_star';
+      return prev;
+    });
+    setPendingCustomFile((prev) => ({ file, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
 
   const handleCycleEmotion = () => {
@@ -710,6 +727,7 @@ export const App: React.FC = () => {
           zenMode={zenMode}
           subtitle={subtitle}
           interimSpeech={interimSpeech}
+          pendingCustomFile={pendingCustomFile}
           sampleLipSync={sampleLipSync}
           sceneRef={sceneRef}
           onStyleInfo={handleStyleInfo}
@@ -717,7 +735,7 @@ export const App: React.FC = () => {
           onSelectCameraPreset={setCameraPreset}
           onCycleLightMode={handleCycleLightMode}
           onToggleZenMode={() => setZenMode((v) => !v)}
-          onUploadGlb={handleUploadGlb}
+          onUploadAvatarFile={handleUploadAvatarFile}
           onUnlockAudio={() => audioEngine.unlock()}
           onTestVoice={handleTestVoice}
           onCycleEmotion={handleCycleEmotion}
@@ -789,7 +807,7 @@ export const App: React.FC = () => {
         onSelectVoice={setSelectedVoice}
         onTestVoice={handleTestVoice}
         onSelectStyle={handleSelectStyle}
-        onUploadGlb={handleUploadGlb}
+        onUploadAvatarFile={handleUploadAvatarFile}
         onTestExpression={(em, anim) => {
           setEmotion(em);
           setAnimationSignal((s) => ({ anim, seq: s.seq + 1 }));
