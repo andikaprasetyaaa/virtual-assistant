@@ -41,7 +41,7 @@ export const HAERIN_STYLES: HaerinStyleMeta[] = [
   {
     id: 'haerin_star',
     name: 'Haerin Star Knit',
-    subtitle: 'Genshin Live2D · Long Jet-Black Hair · Wispy Bangs · Star Knit',
+    subtitle: 'Anime Live2D · Long Jet-Black Hair · Wispy Bangs · Star Knit',
     rigUrl: '/live2d/haerin_star/rig.json?v=l2d1',
     thumbUrl: '/live2d/haerin_star/thumb.jpg?v=l2d1',
     accent: '#a78bfa',
@@ -49,7 +49,7 @@ export const HAERIN_STYLES: HaerinStyleMeta[] = [
   {
     id: 'haerin_beanie',
     name: 'Haerin Pink Beanie',
-    subtitle: 'Genshin Live2D · Pink Beanie · Chestnut Twin-Tails · Flower Choker',
+    subtitle: 'Anime Live2D · Pink Beanie · Chestnut Twin-Tails · Flower Choker',
     rigUrl: '/live2d/haerin_beanie/rig.json?v=l2d1',
     thumbUrl: '/live2d/haerin_beanie/thumb.jpg?v=l2d1',
     accent: '#f472b6',
@@ -57,7 +57,7 @@ export const HAERIN_STYLES: HaerinStyleMeta[] = [
   {
     id: 'haerin_chic',
     name: 'Haerin Parted Chic',
-    subtitle: 'Genshin Live2D · Center-Parted Black Hair · Cream Tweed Cardigan',
+    subtitle: 'Anime Live2D · Center-Parted Black Hair · Cream Tweed Cardigan',
     rigUrl: '/live2d/haerin_chic/rig.json?v=l2d1',
     thumbUrl: '/live2d/haerin_chic/thumb.jpg?v=l2d1',
     accent: '#38bdf8',
@@ -65,7 +65,7 @@ export const HAERIN_STYLES: HaerinStyleMeta[] = [
   {
     id: 'haerin_cozy',
     name: 'Haerin Cozy Knit',
-    subtitle: 'Genshin Live2D · Curtain Bangs · Crescent Pendant · Cable Cardigan',
+    subtitle: 'Anime Live2D · Curtain Bangs · Crescent Pendant · Cable Cardigan',
     rigUrl: '/live2d/haerin_cozy/rig.json?v=l2d1',
     thumbUrl: '/live2d/haerin_cozy/thumb.jpg?v=l2d1',
     accent: '#fbbf24',
@@ -517,7 +517,7 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
     pImg.x -= uGaze.x * eye.z * 0.16 * gazeEnv;
     pImg.y += uGaze.y * eye.w * 0.14 * gazeEnv;
 
-    // 2) Dewy Genshin Starlight Catchlight Twinkle inside upper-inner iris (100% pure undistorted eyes!)
+    // 2) Dewy Soft Starlight Catchlight Twinkle inside upper-inner iris (100% pure undistorted eyes!)
     sparkleBoost = 0.0;
     if (awakeFactor > 0.5 && rAlmond < 1.0) {
       vec2 specPos = vec2(-0.18 + uGaze.x * 0.12, -0.18 - uGaze.y * 0.10);
@@ -639,7 +639,7 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
 
       if (cavityDist < 1.12) {
         mouthCavityMask = (1.0 - smoothstep(0.72, 1.02, cavityDist)) * smoothstep(0.04, 0.22, uMouthOpen);
-        // Warm, soft Genshin coral-rose mouth interior (NOT harsh black/brown bar!)
+        // Warm, soft soft coral-rose mouth interior (NOT harsh black/brown bar!)
         vec3 roofCol = vec3(0.46, 0.16, 0.21);
         vec3 midCol  = vec3(0.68, 0.28, 0.34);
         vec3 tongueCol = vec3(0.92, 0.56, 0.60);
@@ -666,7 +666,7 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
 
     vec3 col = tex.rgb;
 
-    // Crisp dewy Genshin iris catchlight sparkle (bright, awake, alive eyes!)
+    // Crisp dewy anime iris catchlight sparkle (bright, awake, alive eyes!)
     float sparkleTotal = clamp(sparkL + sparkR, 0.0, 1.0);
     if (sparkleTotal > 0.01) {
       col = mix(col, vec3(1.0, 0.99, 1.0), sparkleTotal * 0.65);
@@ -701,13 +701,13 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
       col = mix(col, blushCol, bMask * uBlush * 0.14);
     }
 
-    // 7) 3-Point Luminous Genshin Studio Key-Light + Hair/Silhouette Rim Glow!
+    // 7) 3-Point Luminous Luminous Studio Key-Light + Hair/Silhouette Rim Glow!
     // Soft overhead-front beauty spotlight gently brightening her face & hair naturally
     vec2 keyDelta = (pImg - vec2(0.5, 0.28)) * vec2(1.15, 0.85);
     float keySpot = exp(-dot(keyDelta, keyDelta) * 2.1);
     col = mix(col, col * (1.0 + uLightKeyStrength * 0.95) + uLightKeyColor * (uLightKeyStrength * 0.42), 0.45 + 0.55 * keySpot);
 
-    // Crisp multi-tap Genshin elemental backlight rim separating dark hair & outfit cleanly from stage!
+    // Crisp multi-tap crisp anime backlight rim separating dark hair & outfit cleanly from stage!
     float aL = texture2D(uCharMap, sampleUv + vec2(-uTexelSize.x * 4.0, 0.0)).a;
     float aR = texture2D(uCharMap, sampleUv + vec2( uTexelSize.x * 4.0, 0.0)).a;
     float aT = texture2D(uCharMap, sampleUv + vec2(0.0,  uTexelSize.y * 4.5)).a;
@@ -737,7 +737,7 @@ interface BurstParticle {
 }
 
 /**
- * Genshin Impact / Honkai: Star Rail / Live2D 2.5D Interactive Haerin Engine.
+ * Stylized Anime Portrait / Live2D 2.5D Interactive Haerin Engine.
  *
  * Delivers 100% faithful Haerin likeness in museum-grade anime art with silky 60 FPS
  * single-mesh Live2D WebGL2 animation (ZERO double-mouth ghosting, ZERO clay blobs!):
@@ -745,7 +745,7 @@ interface BurstParticle {
  *  - Live 60 FPS iris eye-gaze tracking, double blinking, wink & happy crescent eyes (^ ^)
  *  - Single-mesh Live2D 5-vowel lip-sync synced to VoxCPM2 48kHz Bahasa Indonesia
  *  - Spring-damped flowing hair physics (twin-tails, long black hair & curtain bangs)
- *  - Mood-reactive 3D Genshin Celestia starlight stage, celestial halo & headpat heart bursts
+ *  - Mood-reactive 3D Luminous Celestial starlight stage, celestial halo & headpat heart bursts
  */
 export class HaerinCustom3DEngine {
   private readonly container: HTMLElement;
@@ -757,7 +757,7 @@ export class HaerinCustom3DEngine {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly texLoader = new THREE.TextureLoader();
 
-  // Genshin 3D Studio Backdrop elements
+  // Luminous 3D Studio Backdrop elements
   private readonly skyUniforms: {
     uTop: { value: THREE.Color };
     uMid: { value: THREE.Color };
@@ -952,7 +952,7 @@ export class HaerinCustom3DEngine {
     this.camera = new THREE.PerspectiveCamera(32, width / height, 0.1, 30);
     this.camera.position.set(0, 0.24, 1.92);
 
-    // 1) Luminous 3-Point Genshin Impact Studio Backdrop with Overhead Volumetric Sunbeams & Spotlight Aura
+    // 1) Luminous 3-Point Luminous Anime Studio Backdrop with Overhead Volumetric Sunbeams & Spotlight Aura
     this.skyUniforms = {
       uTop: { value: this.curSkyTop.clone() },
       uMid: { value: this.curSkyMid.clone() },
@@ -1015,7 +1015,7 @@ export class HaerinCustom3DEngine {
     sky.position.z = -3.8;
     this.scene.add(sky);
 
-    // 2) Subtle Rotating Genshin Celestial Constellation Ring behind shoulders
+    // 2) Subtle Rotating Luminous Celestiall Constellation Ring behind shoulders
     this.haloMat = new THREE.MeshBasicMaterial({
       map: this.createCelestialHaloTexture(),
       color: this.curRim.clone(),
@@ -1028,7 +1028,7 @@ export class HaerinCustom3DEngine {
     this.haloRing.position.set(0, 0.32, -1.15);
     this.scene.add(this.haloRing);
 
-    // 3) 140 Floating 3D Genshin Starlight & Bokeh Motes
+    // 3) 140 Floating 3D Soft Starlight & Bokeh Motes
     const starCount = 140;
     const starPos = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
@@ -1133,7 +1133,7 @@ export class HaerinCustom3DEngine {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // 8 delicate Genshin star ticks around the ring
+    // 8 delicate delicate orbital ticks around the ring
     for (let i = 0; i < 8; i++) {
       const a = (i * Math.PI) / 4;
       const x = Math.cos(a) * 210;
@@ -1574,7 +1574,7 @@ export class HaerinCustom3DEngine {
       }
     }
 
-    // Smooth 3-Point Genshin Studio Lighting + Subtle Mood Tint Transitions
+    // Smooth 3-Point Luminous Studio Lighting + Subtle Mood Tint Transitions
     const eff: AvatarEmotion = this.isThinking ? 'thinking' : this.activeEmotion;
     const pal = EMOTION_PALETTE[eff] ?? EMOTION_PALETTE.warm;
     const lcfg = STUDIO_LIGHTS[this.lightMode] ?? STUDIO_LIGHTS.studio;

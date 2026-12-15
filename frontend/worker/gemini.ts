@@ -38,7 +38,7 @@ export const VOICE_OPTIONS = [
 ] as const;
 
 const HAERIN_BASE_PROFILE =
-  'Speak naturally in Bahasa Indonesia with the gentle, soft, airy, youthful Korean-idol vocal timbre and unhurried melodic cadence inspired by Haerin (calm, slightly shy yet warm, subtle soft Korean-Asian lilt on vowels, crisp delicate consonants, intimate close-mic video-call tone, never robotic or announcer-like).';
+  'Speak naturally in the exact language of the provided text (Indonesian, English, Korean, Japanese, or bilingual mix) with a gentle, soft, airy, youthful Korean-idol vocal timbre and unhurried melodic cadence inspired by Haerin (calm, slightly shy yet warm, delicate consonants, intimate close-mic video-call tone, never robotic or announcer-like).';
 
 const EMOTION_VOICE_DIRECTION: Record<string, string> = {
   warm: `${HAERIN_BASE_PROFILE} Mood: warm, affectionate, comforting, with a gentle soft smile in the voice.`,
@@ -217,7 +217,7 @@ export class GeminiClient {
               ws.send(
                 JSON.stringify({
                   clientContent: {
-                    turns: [{ role: 'user', parts: [{ text: `Bacakan persis teks berikut:\n"${text}"` }] }],
+                    turns: [{ role: 'user', parts: [{ text: `Read the following text aloud verbatim in its original language:\n"${text}"` }] }],
                     turnComplete: true,
                   },
                 }),
@@ -259,7 +259,7 @@ export class GeminiClient {
                 systemInstruction: {
                   parts: [
                     {
-                      text: `${style} Tugasmu HANYA membacakan persis teks Bahasa Indonesia yang diberikan user dengan lembut dan natural, tanpa menjawab atau menambahkan kata lain.`,
+                      text: `${style} Your ONLY job is to read the user's provided text aloud verbatim in its exact original language without answering, translating, or adding extra words.`,
                     },
                   ],
                 },
@@ -303,7 +303,7 @@ export class GeminiClient {
           role: 'user',
           parts: [
             {
-              text: `${style}\nRead ONLY the following Bahasa Indonesia text aloud verbatim without answering or adding extra words:\n"${text}"`,
+              text: `${style}\nRead ONLY the following text aloud verbatim in its original language without answering, translating, or adding extra words:\n"${text}"`,
             },
           ],
         },
@@ -351,7 +351,7 @@ export class GeminiClient {
             role: 'user',
             parts: [
               {
-                text: 'Transkripsikan ucapan dalam audio ini persis apa adanya (Bahasa Indonesia, boleh campur Inggris). Balas HANYA teks transkripnya tanpa tanda kutip. Jika hening atau tidak jelas, balas kosong.',
+                text: 'Transcribe the speech in this audio verbatim in its original language (Indonesian, English, Korean, Japanese, or mixed). Reply with ONLY the raw transcript without quotes. If silent or unintelligible, reply empty.',
               },
               { inlineData: { mimeType, data: audioBase64 } },
             ],

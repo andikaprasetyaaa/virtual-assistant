@@ -1,6 +1,6 @@
 # RIN — Agentic Live2D Virtual Assistant
 
-A modular, Clean Architecture **agentic virtual assistant** inspired by [uezo/ChatdollKit](https://github.com/uezo/ChatdollKit), featuring an interactive **Genshin-style Live2D 2.5D WebGL2 video-call studio**, local **48 kHz studio-quality natural voice** on Apple Silicon MLX, **Google ADK** multi-agent orchestration, **LangGraph** stateful workflows, long-term memory, extensible RAG knowledge base, proactive scheduling, and **Telegram BotFather** integration.
+A modular, Clean Architecture **agentic virtual assistant** inspired by [uezo/ChatdollKit](https://github.com/uezo/ChatdollKit), featuring an interactive **stylized anime portrait Live2D 2.5D WebGL2 video-call studio**, real-time sub-second **Gemini Live** & local **48 kHz MLX** natural voice, **Google ADK** multi-agent orchestration, **LangGraph** stateful workflows, long-term memory, extensible RAG knowledge base, proactive scheduling, automatic **multilingual adaptation** (responds in whatever language you use), and 24/7 **Telegram BotFather** integration.
 
 ---
 
@@ -18,8 +18,8 @@ A modular, Clean Architecture **agentic virtual assistant** inspired by [uezo/Ch
   - **Atomic Task Breakdown** (dependency-aware sub-step planner)
   - **Daily Priority Triage** (morning focus plan & evening review)
 
-### 2. Genshin-Style Single-Mesh Live2D 2.5D Studio (Web + Telegram Mini App)
-- Built in pure Three.js WebGL2 GLSL ([`HaerinCustom3DEngine.ts`](frontend/src/avatar/HaerinCustom3DEngine.ts)) with **zero multi-image cross-fade ghosting** and **4 switchable Haerin-inspired Live2D styles** under [`frontend/public/live2d/`](frontend/public/live2d/):
+### 2. Stylized Anime Portrait Single-Mesh Live2D 2.5D Studio (Web + Telegram Mini App)
+- Built in pure Three.js WebGL2 GLSL ([`HaerinCustom3DEngine.ts`](frontend/src/avatar/HaerinCustom3DEngine.ts)) with **zero multi-image cross-fade ghosting** and **4 switchable cel-shaded anime portrait styles** inspired by Haerin under [`frontend/public/live2d/`](frontend/public/live2d/):
   - **Haerin Star Knit** *(default, thigh-up)*
   - **Haerin Pink Beanie** *(thigh-up)*
   - **Haerin Parted Chic** *(editorial bust)*

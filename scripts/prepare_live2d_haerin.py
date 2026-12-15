@@ -1,6 +1,6 @@
-"""Live2D 2.5D Asset Pipeline for Genshin-Grade Haerin Interactive Companion.
+"""Live2D 2.5D Asset Pipeline for Anime-Illustration Haerin Interactive Companion.
 
-Processes our 4 museum-grade Genshin/Live2D Haerin artworks into crisp,
+Processes our 4 museum-grade Anime Portrait / Live2D Haerin artworks into crisp,
 transparent-background WebGL2 Live2D assets:
   - Exterior flood-fill chroma/backdrop alpha matting + pro green-spill suppression
   - Smooth anatomical 2.5D relief depth maps (face/nose forward, hair & shoulders layered)
@@ -29,7 +29,7 @@ STYLES: list[dict[str, Any]] = [
     {
         "id": "haerin_star",
         "name": "Haerin Star Knit",
-        "subtitle": "Genshin Live2D · Long Jet-Black Hair · Wispy Bangs · Star Knit",
+        "subtitle": "Anime Live2D · Long Jet-Black Hair · Wispy Bangs · Star Knit",
         "accent": "#a78bfa",
         "src": ART_DIR / "haerin_live2d_vtuber_sheet_1797230309888.jpg",
         "bg_mode": "sage_chroma",
@@ -38,7 +38,7 @@ STYLES: list[dict[str, Any]] = [
     {
         "id": "haerin_beanie",
         "name": "Haerin Pink Beanie",
-        "subtitle": "Genshin Live2D · Pink Beanie · Chestnut Twin-Tails · Flower Choker",
+        "subtitle": "Anime Live2D · Pink Beanie · Chestnut Twin-Tails · Flower Choker",
         "accent": "#f472b6",
         "src": ART_DIR / "live2d_haerin_vtuber_model_1797230319831.jpg",
         "bg_mode": "sage_chroma",
@@ -47,7 +47,7 @@ STYLES: list[dict[str, Any]] = [
     {
         "id": "haerin_chic",
         "name": "Haerin Parted Chic",
-        "subtitle": "Genshin Live2D · Center-Parted Black Hair · Cream Tweed Cardigan",
+        "subtitle": "Anime Live2D · Center-Parted Black Hair · Cream Tweed Cardigan",
         "accent": "#38bdf8",
         "src": ART_DIR / "rin_parted_elegance_1797220899985.jpg",
         "bg_mode": "slate_studio",
@@ -56,7 +56,7 @@ STYLES: list[dict[str, Any]] = [
     {
         "id": "haerin_cozy",
         "name": "Haerin Cozy Knit",
-        "subtitle": "Genshin Live2D · Curtain Bangs · Crescent Pendant · Cable Cardigan",
+        "subtitle": "Anime Live2D · Curtain Bangs · Crescent Pendant · Cable Cardigan",
         "accent": "#fbbf24",
         "src": ART_DIR / "haerin_cozy_curtain_bangs_1797220991001.jpg",
         "bg_mode": "slate_studio",
@@ -155,7 +155,7 @@ def _extract_clean_alpha(rgb: np.ndarray, bg_mode: str) -> tuple[np.ndarray, np.
         alpha = cv2.GaussianBlur(alpha, (5, 5), 1.1)
         alpha = np.clip((alpha - 0.12) / 0.76, 0.0, 1.0)
 
-        # Gentle vignette fade along bottom 7% so bust portrait blends seamlessly into Genshin stage!
+        # Gentle vignette fade along bottom 7% so bust portrait blends seamlessly into studio stage!
         yy = np.arange(H, dtype=np.float32)[:, None] / H
         bot_fade = np.clip((0.995 - yy) / 0.075, 0.0, 1.0)
         alpha = alpha * (bot_fade * bot_fade * (3.0 - 2.0 * bot_fade))
@@ -371,7 +371,7 @@ def _build_depth_map(alpha: np.ndarray, rig: dict[str, Any]) -> np.ndarray:
 def _save_landmark_qa(rgba: np.ndarray, rig: dict[str, Any], out_path: Path) -> None:
     """Renders crisp diagnostic verification image with eye/mouth/chin overlays."""
     H, W = rgba.shape[:2]
-    # Composite over deep Genshin midnight studio backdrop to verify zero green fringe!
+    # Composite over deep midnight studio backdrop to verify zero green fringe!
     bg = np.full((H, W, 3), [22, 26, 46], dtype=np.float32)
     a = rgba[..., 3:4].astype(np.float32) / 255.0
     comp = (rgba[..., :3].astype(np.float32) * a + bg * (1.0 - a)).astype(np.uint8)

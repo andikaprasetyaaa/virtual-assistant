@@ -96,9 +96,9 @@ class GoogleADKOrchestrator(AgentOrchestratorPort):
         model = self._settings.adk_model
         advisor_model = self._settings.adk_advisor_model
         lang_hint = (
-            "Utamakan bahasa Indonesia yang natural, hangat, cerdas, dan ringkas (bisa campur istilah teknis Inggris wajar)."
-            if self._settings.assistant_language == "id"
-            else "Respond in crisp, natural conversational English."
+            "Always detect and respond in the EXACT language the user uses (English -> natural conversational English, "
+            "Indonesian -> warm casual-polite aku/kamu Indonesian, Korean/Japanese -> matching language, or natural bilingual mix). "
+            f"Default to {'Indonesian' if self._settings.assistant_language == 'id' else 'English'} only when ambiguous."
         )
 
         # ---- ADK Function Tools wrapping Clean Architecture Use Cases ----

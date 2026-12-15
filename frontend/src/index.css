@@ -58,7 +58,7 @@
   animation: pulseRing 1.6s cubic-bezier(0.24, 0, 0.38, 1) infinite;
 }
 
-/* --- Silky Apple/Genshin-grade UI Notification & Overlay Animations --- */
+/* --- Silky Apple/Anime-illustration UI Notification & Overlay Animations --- */
 @keyframes rinToastIn {
   0% {
     opacity: 0;

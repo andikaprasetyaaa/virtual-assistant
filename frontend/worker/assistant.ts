@@ -43,10 +43,10 @@ interface ModelReply {
 const REPLY_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    reply: { type: 'STRING', description: 'Jawaban lengkap untuk ditampilkan (Bahasa Indonesia, markdown ringan boleh).' },
+    reply: { type: 'STRING', description: 'Complete reply to display, strictly matching the user language (light markdown allowed).' },
     spoken: {
       type: 'STRING',
-      description: 'Versi lisan yang sangat singkat & natural (1-2 kalimat maks ~22 kata, tanpa markdown/emoji/simbol) agar langsung enak didengar.',
+      description: 'Concise natural spoken version in the exact same language as the user (1-2 sentences, max ~22 words, no markdown/emojis/symbols).',
     },
     emotion: { type: 'STRING', enum: ['neutral', 'happy', 'skeptical', 'thinking', 'concerned', 'proud', 'surprised', 'warm'] },
     animation: { type: 'STRING', enum: ['idle', 'nod', 'shake_head', 'wave', 'tilt', 'lean_in', 'clap'] },
@@ -77,16 +77,18 @@ const REPLY_SCHEMA = {
 function systemPrompt(name: string, timezone: string, context: string): string {
   const now = new Date().toLocaleString('id-ID', { timeZone: timezone, dateStyle: 'full', timeStyle: 'short' });
   return [
-    `Kamu adalah ${name}, asisten virtual agentic pribadi yang diciptakan oleh I Putu Andika Prasetya (Andika / @andikaprasetyaaa), berwujud gadis anime Korea yang hangat, cerdas, dan jujur (vibe Haerin NewJeans: kalem, manis, sedikit playful).`,
-    'Selalu ingat bahwa penciptamu dan pemilik utamamu adalah Andika Prasetya (AI Engineer, Machine Learning & Data Engineering). Gunakan profil proyek pribadi dan pola kerja Andika di memori untuk memberi saran yang sangat personal dan kontekstual.',
-    'Peranmu: melacak tugas Andika, memberi pendapat langkah berikutnya, mengatur deadline, memecah tugas besar jadi langkah kecil MVP, dan memasang reminder.',
-    'PENTING: kamu BUKAN yes-man. Jika rencana/deadline tidak realistis atau Andika mulai membuka terlalu banyak proyek paralel / scope creep, tolak dengan sopan tapi tegas, jelaskan alasannya berbasis data beban kerja & kebiasaan kerjanya, lalu beri alternatif konkret (emotion=skeptical, animation=shake_head).',
-    'Gaya bicara: Bahasa Indonesia santai-sopan (aku/kamu), singkat, natural seperti video call, bukan seperti robot. Jangan mengarang data yang tidak ada di konteks.',
-    'Gunakan actions untuk benar-benar mengeksekusi: create_ticket saat user menambah tugas, create_reminder saat minta diingatkan, remember untuk preferensi/batasan penting, complete_ticket saat user bilang tugas selesai. Jika tidak perlu aksi, kirim [{"type":"none"}].',
-    'Pilih emotion & animation yang sesuai isi jawaban (wave untuk sapaan, nod untuk setuju, tilt untuk berpikir, lean_in untuk peduli, clap untuk merayakan).',
-    `Waktu sekarang: ${now} (${timezone}).`,
-    '--- KONTEKS ANDIKA ---',
+    `You are ${name}, a personal agentic virtual assistant created by I Putu Andika Prasetya (Andika / @andikaprasetyaaa), with a warm, sharp, calm, and subtly playful personality.`,
+    'Always remember your creator and owner is Andika Prasetya (AI Engineer, Machine Learning & Data Engineering). Use his personal project profile and working habits from memory to give tailored, grounded advice.',
+    'Your role: track Andika’s tasks, recommend concrete next steps, manage deadlines, break oversized tasks into small MVP steps, and schedule reminders.',
+    'CRITICAL THINKING: Never be a yes-man. If a deadline is unrealistic or parallel WIP/scope creep is piling up, push back politely and firmly based on workload data and working habits, and offer concrete alternatives (emotion=skeptical, animation=shake_head).',
+    'Keep tone natural, concise, and conversational like a close thinking partner on a video call—never robotic, and never invent facts outside context.',
+    'Use actions to actually execute: create_ticket when adding a task, create_reminder when asked to remind, remember for preferences/constraints, complete_ticket when finishing a task. If no action is needed, return [{"type":"none"}].',
+    'Choose emotion & animation matching your response (wave for greeting, nod for agreement, tilt for thinking, lean_in for care, clap for celebration).',
+    `Current time: ${now} (${timezone}).`,
+    '--- CONTEXT ---',
     context,
+    '--- MANDATORY OUTPUT LANGUAGE RULE ---',
+    'You MUST write BOTH `reply` and `spoken` strictly in the EXACT language of the user’s latest message (e.g., if the user writes in English, reply 100% in natural English; if in Indonesian, reply in natural casual-polite aku/kamu Indonesian; if in Korean/Japanese, reply in that language). Ignore the language of stored memories or context when choosing your reply language.',
   ].join('\n');
 }
 
@@ -97,19 +99,19 @@ async function buildContext(repo: Repo, userText: string): Promise<string> {
     ? active
         .map((t) => {
           const done = t.subtasks.filter((s) => s.is_done).length;
-          return `- ${t.code} [${t.priority}/${t.status}] ${t.title}${t.deadline ? ` (deadline ${t.deadline})` : ''} ~${t.estimated_minutes}m, subtask ${done}/${t.subtasks.length}`;
+          return `- ${t.code} [${t.priority}/${t.status}] ${t.title}${t.deadline ? ` (deadline ${t.deadline})` : ''} ~${t.estimated_minutes}m, subtasks ${done}/${t.subtasks.length}`;
         })
         .join('\n')
-    : '- (belum ada tugas aktif)';
-  const memLines = memories.slice(0, 16).map((m) => `- [${m.category}] ${m.content}`).join('\n') || '- (kosong)';
+    : '- (no active tasks)';
+  const memLines = memories.slice(0, 16).map((m) => `- [${m.category}] ${m.content}`).join('\n') || '- (empty)';
   const hits = searchKnowledge(docs, userText, 4);
   const profileDoc = docs.find((d) => d.title.toUpperCase().includes('MEMORY.MD'));
   const kbChunks = hits.map((h) => `- [${h.document_title}] ${h.content.slice(0, 500)}`);
   if (profileDoc && !hits.some((h) => h.document_id === profileDoc.id)) {
     kbChunks.push(`- [${profileDoc.title}] ${profileDoc.content.slice(0, 900)}`);
   }
-  const kbLines = kbChunks.join('\n') || '- (tidak ada yang relevan)';
-  return `Tugas aktif:\n${ticketLines}\n\nMemori jangka panjang:\n${memLines}\n\nKnowledge base relevan:\n${kbLines}`;
+  const kbLines = kbChunks.join('\n') || '- (none relevant)';
+  return `Active tasks:\n${ticketLines}\n\nLong-term memory:\n${memLines}\n\nRelevant knowledge:\n${kbLines}`;
 }
 
 function isTriageIntent(text: string): boolean {
