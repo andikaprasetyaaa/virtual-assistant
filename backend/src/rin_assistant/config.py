@@ -70,6 +70,16 @@ class Settings(BaseSettings):
     langgraph_checkpoint_db: str = Field(default="./data/langgraph_checkpoints.db")
     knowledge_dir: str = Field(default="./knowledge")
 
+    # Neo4j AuraDB Knowledge Graph
+    neo4j_enabled: bool = Field(default=False)
+    neo4j_uri: str = Field(default="")
+    neo4j_username: str = Field(default="neo4j")
+    neo4j_password: str = Field(default="")
+    neo4j_database: str = Field(default="neo4j")
+    graph_extraction_model: str = Field(default="")
+    graph_embedding_model: str = Field(default="gemini-embedding-001")
+    graph_embedding_dim: int = Field(default=768, ge=64, le=3072)
+
     # API Server
     api_host: str = Field(default="0.0.0.0")
     api_port: int = Field(default=8000, ge=1, le=65535)
@@ -105,6 +115,14 @@ class Settings(BaseSettings):
     @property
     def has_telegram_token(self) -> bool:
         return bool(self.telegram_bot_token.strip())
+
+    @property
+    def has_neo4j_config(self) -> bool:
+        return bool(self.neo4j_enabled and self.neo4j_uri.strip() and self.neo4j_password.strip())
+
+    @property
+    def effective_graph_extraction_model(self) -> str:
+        return self.graph_extraction_model.strip() or self.adk_model
 
     @property
     def allowed_telegram_chat_ids(self) -> set[int]:

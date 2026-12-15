@@ -7,9 +7,19 @@ import base64
 import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
@@ -31,6 +41,9 @@ from rin_assistant.interfaces.api.schemas import (
     ChatRequest,
     ChatResponse,
     CriticalAssessmentDTO,
+    GraphImportReportDTO,
+    GraphSearchHitDTO,
+    GraphStatusDTO,
     KnowledgeDocDTO,
     KnowledgeIngestRequest,
     MemoryCreateRequest,
@@ -167,6 +180,10 @@ def create_app(
             },
             "scheduler_running": container.scheduler.is_running,
             "telegram": container.telegram_bot.status_summary(),
+            "knowledge_graph": {
+                "enabled": container.graph_repo.is_enabled,
+                "backend": "neo4j_aura" if container.graph_repo.is_enabled else "disabled",
+            },
             "active_ws_calls": len(container.ws_hub.active_sessions),
         }
 
@@ -535,6 +552,102 @@ def create_app(
         if not ok:
             raise HTTPException(status_code=404, detail="Knowledge document not found")
         return {"deleted": True}
+
+    # ------------------------------------------------------------------
+    # Neo4j AuraDB Cross-AI Knowledge Graph & Multi-AI Chat Importer
+    # ------------------------------------------------------------------
+
+    @app.get("/api/v1/graph/status", response_model=GraphStatusDTO)
+    async def graph_status() -> GraphStatusDTO:
+        stats = await container.graph_uc.get_stats()
+        return GraphStatusDTO(
+            connected=stats.connected,
+            backend=stats.backend,
+            entity_count=stats.entity_count,
+            relation_count=stats.relation_count,
+            conversation_count=stats.conversation_count,
+            sources=stats.sources,
+            entity_types=stats.entity_types,
+        )
+
+    @app.post("/api/v1/graph/import", response_model=GraphImportReportDTO)
+    async def import_ai_chat_export(
+        file: Annotated[UploadFile, File()],
+        source: Annotated[str, Form()] = "auto",
+        dry_run: Annotated[bool, Form()] = False,
+        force: Annotated[bool, Form()] = False,
+        max_conversations: Annotated[int | None, Form()] = None,
+    ) -> GraphImportReportDTO:
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Uploaded export file is empty")
+        report = await container.graph_uc.import_export_bytes(
+            file.filename or "export.json",
+            raw,
+            source_hint=source,
+            dry_run=dry_run,
+            force=force,
+            max_conversations=max_conversations,
+        )
+        return GraphImportReportDTO(
+            source_ai=report.source_ai,
+            total_conversations=report.total_conversations,
+            imported_conversations=report.imported_conversations,
+            skipped_duplicates=report.skipped_duplicates,
+            skipped_trivial=report.skipped_trivial,
+            failed_conversations=report.failed_conversations,
+            entities_upserted=report.entities_upserted,
+            relations_upserted=report.relations_upserted,
+            errors=report.errors,
+            dry_run=report.dry_run,
+        )
+
+    @app.get("/api/v1/graph/search", response_model=list[GraphSearchHitDTO])
+    async def search_knowledge_graph(
+        q: str = Query(..., min_length=1),
+        source_ai: str | None = Query(default=None),
+        limit: int = Query(default=8, ge=1, le=50),
+        hops: int = Query(default=1, ge=1, le=2),
+    ) -> list[GraphSearchHitDTO]:
+        hits = await container.graph_uc.search_graph(
+            q, source_ai=source_ai, limit=limit, hops=hops
+        )
+        return [
+            GraphSearchHitDTO(
+                canonical_key=h.canonical_key,
+                name=h.name,
+                entity_type=h.entity_type,
+                summary=h.summary,
+                source_ais=h.source_ais,
+                score=h.score,
+                connections=h.connections,
+            )
+            for h in hits
+        ]
+
+    @app.get("/api/v1/graph/entity/{entity_name}")
+    async def get_graph_entity_neighborhood(
+        entity_name: str,
+        hops: int = Query(default=2, ge=1, le=3),
+        limit: int = Query(default=25, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return await container.graph_uc.explore_entity(
+            entity_name, hops=hops, limit=limit
+        )
+
+    @app.get("/api/v1/graph/subgraph")
+    async def get_graph_subgraph(
+        source_ai: str | None = Query(default=None),
+        limit: int = Query(default=80, ge=1, le=300),
+    ) -> dict[str, Any]:
+        return await container.graph_uc.get_subgraph(source_ai=source_ai, limit=limit)
+
+    @app.get("/api/v1/graph/imports")
+    async def list_graph_imports(
+        source_ai: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> list[dict[str, Any]]:
+        return await container.graph_uc.list_imports(source_ai=source_ai, limit=limit)
 
     # ------------------------------------------------------------------
     # Modular Skills & External Connectors Registry

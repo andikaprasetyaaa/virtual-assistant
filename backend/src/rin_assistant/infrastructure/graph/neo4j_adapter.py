@@ -1,0 +1,666 @@
+"""Neo4j AuraDB Adapter & Disabled Null Implementation for KnowledgeGraphRepository."""
+
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+from datetime import UTC, datetime
+from typing import Any
+
+import certifi
+from neo4j import AsyncDriver, AsyncGraphDatabase, TrustCustomCAs
+
+from rin_assistant.config import Settings
+from rin_assistant.domain.entities.knowledge_graph import (
+    ALLOWED_RELATION_TYPES,
+    ExtractedKnowledge,
+    GraphSearchHit,
+    GraphStats,
+    normalize_entity_key,
+    sanitize_relation_type,
+)
+from rin_assistant.domain.ports.knowledge_graph import KnowledgeGraphRepository
+
+logger = logging.getLogger(__name__)
+
+
+class NullKnowledgeGraphRepository(KnowledgeGraphRepository):
+    """Graceful no-op repository used when `NEO4J_ENABLED=false` or credentials are absent."""
+
+    @property
+    def is_enabled(self) -> bool:
+        return False
+
+    async def initialize(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+    async def verify_connectivity(self) -> tuple[bool, str]:
+        return False, "Neo4j AuraDB is disabled (set NEO4J_ENABLED=true, NEO4J_URI, NEO4J_PASSWORD)."
+
+    async def upsert_extracted_knowledge(self, knowledge: ExtractedKnowledge) -> tuple[int, int]:
+        return 0, 0
+
+    async def search_graph(
+        self,
+        query: str,
+        *,
+        query_embedding: list[float] | None = None,
+        source_ai: str | None = None,
+        limit: int = 8,
+        hops: int = 1,
+    ) -> list[GraphSearchHit]:
+        return []
+
+    async def get_entity_neighborhood(
+        self,
+        entity_name: str,
+        *,
+        hops: int = 2,
+        limit: int = 25,
+    ) -> dict[str, Any]:
+        return {"found": False, "entity": None, "neighbors": [], "edges": []}
+
+    async def get_stats(self) -> GraphStats:
+        return GraphStats(connected=False, backend="disabled")
+
+    async def get_subgraph(
+        self,
+        *,
+        source_ai: str | None = None,
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        return {"nodes": [], "edges": []}
+
+
+class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
+    """Async Neo4j AuraDB adapter using Bolt TLS (`neo4j+s://...`) and pure Cypher."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._driver: AsyncDriver | None = None
+
+    @property
+    def is_enabled(self) -> bool:
+        return self._settings.has_neo4j_config
+
+    def _ensure_driver(self) -> AsyncDriver:
+        if self._driver is None:
+            uri = self._settings.neo4j_uri.strip()
+            auth = (
+                self._settings.neo4j_username.strip(),
+                self._settings.neo4j_password.strip(),
+            )
+            if uri.startswith(("neo4j+s://", "bolt+s://")):
+                base_uri = uri.replace("+s://", "://", 1)
+                self._driver = AsyncGraphDatabase.driver(
+                    base_uri,
+                    auth=auth,
+                    encrypted=True,
+                    trusted_certificates=TrustCustomCAs(certifi.where()),
+                )
+            else:
+                self._driver = AsyncGraphDatabase.driver(uri, auth=auth)
+        return self._driver
+
+    async def initialize(self) -> None:
+        if not self.is_enabled:
+            return
+        driver = self._ensure_driver()
+        await driver.verify_connectivity()
+        schema_statements = [
+            "CREATE CONSTRAINT rin_entity_key IF NOT EXISTS FOR (e:Entity) REQUIRE e.canonical_key IS UNIQUE",
+            "CREATE CONSTRAINT rin_conv_key IF NOT EXISTS FOR (c:Conversation) REQUIRE c.conv_key IS UNIQUE",
+            "CREATE FULLTEXT INDEX rin_entity_fulltext IF NOT EXISTS FOR (e:Entity) ON EACH [e.name, e.summary, e.aliases_text]",
+            (
+                "CREATE VECTOR INDEX rin_entity_embedding IF NOT EXISTS "
+                "FOR (e:Entity) ON (e.embedding) "
+                "OPTIONS {indexConfig: {`vector.dimensions`: $dim, `vector.similarity_function`: 'cosine'}}"
+            ),
+        ]
+        async with driver.session(database=self._settings.neo4j_database) as session:
+            for stmt in schema_statements:
+                try:
+                    await session.run(stmt, dim=self._settings.graph_embedding_dim)
+                except Exception as exc:
+                    logger.warning("Neo4j schema/index statement skipped (%s): %s", stmt[:48], exc)
+
+    async def close(self) -> None:
+        if self._driver is not None:
+            await self._driver.close()
+            self._driver = None
+
+    async def verify_connectivity(self) -> tuple[bool, str]:
+        if not self.is_enabled:
+            return False, "Neo4j AuraDB is disabled in configuration."
+        try:
+            driver = self._ensure_driver()
+            await driver.verify_connectivity()
+            return True, f"Connected to Neo4j AuraDB ({self._settings.neo4j_uri})"
+        except Exception as exc:
+            return False, f"Neo4j AuraDB connection failed: {exc}"
+
+    async def upsert_extracted_knowledge(self, knowledge: ExtractedKnowledge) -> tuple[int, int]:
+        if not self.is_enabled:
+            return 0, 0
+        driver = self._ensure_driver()
+        conv_key = f"{knowledge.source_ai.value}:{knowledge.conversation_id}"
+        observed_iso = (knowledge.observed_at or datetime.now(UTC)).isoformat()
+
+        entity_rows = [
+            {
+                "canonical_key": e.canonical_key,
+                "name": e.name,
+                "entity_type": e.entity_type.value,
+                "summary": e.summary,
+                "aliases": e.aliases,
+                "confidence": e.confidence,
+                "embedding": e.embedding,
+            }
+            for e in knowledge.entities
+            if e.canonical_key
+        ]
+
+        grouped_rels: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        total_rels = 0
+        for rel in knowledge.relations:
+            cypher_rel, orig_label = sanitize_relation_type(rel.relation_type)
+            if cypher_rel not in ALLOWED_RELATION_TYPES:
+                cypher_rel = "RELATES_TO"
+            grouped_rels[cypher_rel].append(
+                {
+                    "source_key": rel.source_key,
+                    "target_key": rel.target_key,
+                    "fact": rel.fact,
+                    "label": rel.label or orig_label,
+                    "confidence": rel.confidence,
+                    "observed_at": (
+                        rel.observed_at or knowledge.observed_at or datetime.now(UTC)
+                    ).isoformat(),
+                }
+            )
+            total_rels += 1
+
+        async with driver.session(database=self._settings.neo4j_database) as session:
+            # 1. Conversation provenance node
+            await session.run(
+                """
+                MERGE (c:Conversation {conv_key: $conv_key})
+                ON CREATE SET c.created_at = datetime($observed_at)
+                SET c.external_id = $external_id,
+                    c.source_ai = $source_ai,
+                    c.title = $title,
+                    c.summary = $summary,
+                    c.key_facts = $key_facts,
+                    c.updated_at = datetime()
+                """,
+                conv_key=conv_key,
+                external_id=knowledge.conversation_id,
+                source_ai=knowledge.source_ai.value,
+                title=knowledge.conversation_title,
+                summary=knowledge.summary,
+                key_facts=knowledge.key_facts,
+                observed_at=observed_iso,
+            )
+
+            # 2. Canonical Entities + cross-AI source_ais merge + MENTIONED_IN edge
+            if entity_rows:
+                await session.run(
+                    """
+                    UNWIND $rows AS row
+                    MERGE (e:Entity {canonical_key: row.canonical_key})
+                    ON CREATE SET
+                        e.name = row.name,
+                        e.entity_type = row.entity_type,
+                        e.summary = row.summary,
+                        e.aliases = row.aliases,
+                        e.source_ais = [$source_ai],
+                        e.mention_count = 1,
+                        e.confidence = row.confidence,
+                        e.created_at = datetime()
+                    ON MATCH SET
+                        e.entity_type = coalesce(e.entity_type, row.entity_type),
+                        e.summary = CASE
+                            WHEN size(coalesce(row.summary, '')) > size(coalesce(e.summary, ''))
+                            THEN row.summary
+                            ELSE e.summary
+                        END,
+                        e.aliases = reduce(
+                            acc = [],
+                            x IN (coalesce(e.aliases, []) + row.aliases) |
+                            CASE WHEN x IN acc THEN acc ELSE acc + x END
+                        ),
+                        e.source_ais = CASE
+                            WHEN e.source_ais IS NULL THEN [$source_ai]
+                            WHEN NOT $source_ai IN e.source_ais THEN e.source_ais + $source_ai
+                            ELSE e.source_ais
+                        END,
+                        e.mention_count = coalesce(e.mention_count, 0) + 1,
+                        e.confidence = CASE
+                            WHEN row.confidence > coalesce(e.confidence, 0.0) THEN row.confidence
+                            ELSE e.confidence
+                        END
+                    SET e.updated_at = datetime(),
+                        e.aliases_text = reduce(acc = '', a IN coalesce(e.aliases, []) | acc + ' ' + a),
+                        e.embedding = CASE
+                            WHEN row.embedding IS NOT NULL THEN row.embedding
+                            ELSE e.embedding
+                        END
+                    WITH e
+                    MATCH (c:Conversation {conv_key: $conv_key})
+                    MERGE (e)-[:MENTIONED_IN]->(c)
+                    """,
+                    rows=entity_rows,
+                    source_ai=knowledge.source_ai.value,
+                    conv_key=conv_key,
+                )
+
+            # 3. Typed Relations grouped by allowlisted Cypher relationship type
+            for rel_type, rows in grouped_rels.items():
+                # Safe: rel_type is strictly checked against ALLOWED_RELATION_TYPES
+                cypher = f"""
+                    UNWIND $rows AS row
+                    MATCH (a:Entity {{canonical_key: row.source_key}})
+                    MATCH (b:Entity {{canonical_key: row.target_key}})
+                    MERGE (a)-[r:{rel_type} {{conversation_id: $conv_key}}]->(b)
+                    SET r.fact = row.fact,
+                        r.label = row.label,
+                        r.source_ai = $source_ai,
+                        r.confidence = row.confidence,
+                        r.observed_at = datetime(row.observed_at),
+                        r.updated_at = datetime()
+                """
+                await session.run(
+                    cypher,
+                    rows=rows,
+                    conv_key=conv_key,
+                    source_ai=knowledge.source_ai.value,
+                )
+
+        return len(entity_rows), total_rels
+
+    async def search_graph(
+        self,
+        query: str,
+        *,
+        query_embedding: list[float] | None = None,
+        source_ai: str | None = None,
+        limit: int = 8,
+        hops: int = 1,
+    ) -> list[GraphSearchHit]:
+        if not self.is_enabled or not query.strip():
+            return []
+        driver = self._ensure_driver()
+        scores: dict[str, dict[str, Any]] = {}
+
+        async with driver.session(database=self._settings.neo4j_database) as session:
+            # 1. Optional Vector Index Search
+            if query_embedding:
+                try:
+                    res = await session.run(
+                        """
+                        CALL db.index.vector.queryNodes('rin_entity_embedding', $top_k, $vec)
+                        YIELD node AS e, score
+                        WHERE $source_ai IS NULL OR $source_ai IN coalesce(e.source_ais, [])
+                        RETURN e.canonical_key AS canonical_key,
+                               e.name AS name,
+                               e.entity_type AS entity_type,
+                               coalesce(e.summary, '') AS summary,
+                               coalesce(e.source_ais, []) AS source_ais,
+                               score
+                        """,
+                        top_k=max(limit * 2, 10),
+                        vec=query_embedding,
+                        source_ai=source_ai.strip().lower() if source_ai else None,
+                    )
+                    async for rec in res:
+                        k = rec["canonical_key"]
+                        scores[k] = {
+                            "canonical_key": k,
+                            "name": rec["name"],
+                            "entity_type": rec["entity_type"] or "Concept",
+                            "summary": rec["summary"],
+                            "source_ais": list(rec["source_ais"] or []),
+                            "score": float(rec["score"]),
+                        }
+                except Exception as exc:
+                    logger.debug("Vector search skipped/unavailable: %s", exc)
+
+            # 2. Fulltext Index Search (with CONTAINS fallback)
+            try:
+                ft_res = await session.run(
+                    """
+                    CALL db.index.fulltext.queryNodes('rin_entity_fulltext', $q)
+                    YIELD node AS e, score
+                    WHERE $source_ai IS NULL OR $source_ai IN coalesce(e.source_ais, [])
+                    RETURN e.canonical_key AS canonical_key,
+                           e.name AS name,
+                           e.entity_type AS entity_type,
+                           coalesce(e.summary, '') AS summary,
+                           coalesce(e.source_ais, []) AS source_ais,
+                           score
+                    LIMIT $limit
+                    """,
+                    q=query.strip(),
+                    source_ai=source_ai.strip().lower() if source_ai else None,
+                    limit=max(limit * 2, 10),
+                )
+                async for rec in ft_res:
+                    k = rec["canonical_key"]
+                    ft_score = min(1.0, float(rec["score"]) / 5.0)
+                    if k in scores:
+                        scores[k]["score"] = round(scores[k]["score"] + ft_score * 0.5, 4)
+                    else:
+                        scores[k] = {
+                            "canonical_key": k,
+                            "name": rec["name"],
+                            "entity_type": rec["entity_type"] or "Concept",
+                            "summary": rec["summary"],
+                            "source_ais": list(rec["source_ais"] or []),
+                            "score": round(ft_score, 4),
+                        }
+            except Exception as exc:
+                logger.debug("Fulltext search fallback to CONTAINS: %s", exc)
+
+            if not scores:
+                q_low = query.strip().lower()
+                fallback_res = await session.run(
+                    """
+                    MATCH (e:Entity)
+                    WHERE (toLower(e.name) CONTAINS $q
+                           OR toLower(coalesce(e.summary, '')) CONTAINS $q
+                           OR toLower(coalesce(e.aliases_text, '')) CONTAINS $q)
+                      AND ($source_ai IS NULL OR $source_ai IN coalesce(e.source_ais, []))
+                    RETURN e.canonical_key AS canonical_key,
+                           e.name AS name,
+                           e.entity_type AS entity_type,
+                           coalesce(e.summary, '') AS summary,
+                           coalesce(e.source_ais, []) AS source_ais,
+                           coalesce(e.mention_count, 1) AS mentions
+                    ORDER BY mentions DESC
+                    LIMIT $limit
+                    """,
+                    q=q_low,
+                    source_ai=source_ai.strip().lower() if source_ai else None,
+                    limit=limit,
+                )
+                async for rec in fallback_res:
+                    k = rec["canonical_key"]
+                    scores[k] = {
+                        "canonical_key": k,
+                        "name": rec["name"],
+                        "entity_type": rec["entity_type"] or "Concept",
+                        "summary": rec["summary"],
+                        "source_ais": list(rec["source_ais"] or []),
+                        "score": 0.65,
+                    }
+
+            ranked = sorted(scores.values(), key=lambda d: d["score"], reverse=True)[:limit]
+            if not ranked:
+                return []
+
+            # 3. 1-hop Neighbor Traversal for connected context
+            keys = [r["canonical_key"] for r in ranked]
+            conn_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            rel_res = await session.run(
+                """
+                MATCH (e:Entity)-[r]-(n:Entity)
+                WHERE e.canonical_key IN $keys AND type(r) <> 'MENTIONED_IN'
+                RETURN e.canonical_key AS src_key,
+                       type(r) AS rel_type,
+                       coalesce(r.fact, '') AS fact,
+                       coalesce(r.source_ai, '') AS source_ai,
+                       startNode(r).canonical_key = e.canonical_key AS outgoing,
+                       n.name AS neighbor_name,
+                       n.entity_type AS neighbor_type
+                LIMIT $max_edges
+                """,
+                keys=keys,
+                max_edges=limit * 8,
+            )
+            async for rec in rel_res:
+                conn_map[rec["src_key"]].append(
+                    {
+                        "relation": rec["rel_type"],
+                        "direction": "out" if rec["outgoing"] else "in",
+                        "target": rec["neighbor_name"],
+                        "target_type": rec["neighbor_type"] or "Concept",
+                        "fact": rec["fact"],
+                        "source_ai": rec["source_ai"],
+                    }
+                )
+
+        return [
+            GraphSearchHit(
+                canonical_key=item["canonical_key"],
+                name=item["name"],
+                entity_type=item["entity_type"],
+                summary=item["summary"],
+                source_ais=item["source_ais"],
+                score=round(float(item["score"]), 4),
+                connections=conn_map.get(item["canonical_key"], [])[:10],
+            )
+            for item in ranked
+        ]
+
+    async def get_entity_neighborhood(
+        self,
+        entity_name: str,
+        *,
+        hops: int = 2,
+        limit: int = 25,
+    ) -> dict[str, Any]:
+        if not self.is_enabled or not entity_name.strip():
+            return {"found": False, "entity": None, "neighbors": [], "edges": []}
+        driver = self._ensure_driver()
+        key = normalize_entity_key(entity_name)
+        clamped_hops = max(1, min(3, hops))
+
+        async with driver.session(database=self._settings.neo4j_database) as session:
+            ent_res = await session.run(
+                """
+                MATCH (e:Entity)
+                WHERE e.canonical_key = $key
+                   OR toLower(e.name) = $raw_low
+                   OR toLower(coalesce(e.aliases_text, '')) CONTAINS $raw_low
+                RETURN e.canonical_key AS canonical_key,
+                       e.name AS name,
+                       e.entity_type AS entity_type,
+                       coalesce(e.summary, '') AS summary,
+                       coalesce(e.source_ais, []) AS source_ais,
+                       coalesce(e.aliases, []) AS aliases,
+                       coalesce(e.mention_count, 1) AS mention_count
+                LIMIT 1
+                """,
+                key=key,
+                raw_low=entity_name.strip().lower(),
+            )
+            ent_rec = await ent_res.single()
+            if ent_rec is None:
+                return {"found": False, "entity": None, "neighbors": [], "edges": []}
+
+            root_key = ent_rec["canonical_key"]
+            entity_data = {
+                "canonical_key": root_key,
+                "name": ent_rec["name"],
+                "entity_type": ent_rec["entity_type"] or "Concept",
+                "summary": ent_rec["summary"],
+                "source_ais": list(ent_rec["source_ais"] or []),
+                "aliases": list(ent_rec["aliases"] or []),
+                "mention_count": int(ent_rec["mention_count"] or 1),
+            }
+
+            path_query = f"""
+                MATCH p = (e:Entity {{canonical_key: $root_key}})-[*1..{clamped_hops}]-(n:Entity)
+                WHERE ALL(r IN relationships(p) WHERE type(r) <> 'MENTIONED_IN')
+                WITH relationships(p) AS rels, nodes(p) AS nds
+                UNWIND rels AS r
+                WITH DISTINCT r, startNode(r) AS a, endNode(r) AS b
+                RETURN a.canonical_key AS source_key,
+                       a.name AS source_name,
+                       a.entity_type AS source_type,
+                       b.canonical_key AS target_key,
+                       b.name AS target_name,
+                       b.entity_type AS target_type,
+                       type(r) AS relation_type,
+                       coalesce(r.fact, '') AS fact,
+                       coalesce(r.source_ai, '') AS source_ai
+                LIMIT $limit
+            """
+            edge_res = await session.run(path_query, root_key=root_key, limit=limit)
+            edges: list[dict[str, Any]] = []
+            neighbors_map: dict[str, dict[str, Any]] = {}
+            async for rec in edge_res:
+                edges.append(
+                    {
+                        "source": rec["source_key"],
+                        "source_name": rec["source_name"],
+                        "target": rec["target_key"],
+                        "target_name": rec["target_name"],
+                        "relation_type": rec["relation_type"],
+                        "fact": rec["fact"],
+                        "source_ai": rec["source_ai"],
+                    }
+                )
+                for k_col, n_col, t_col in (
+                    ("source_key", "source_name", "source_type"),
+                    ("target_key", "target_name", "target_type"),
+                ):
+                    nk = rec[k_col]
+                    if nk != root_key and nk not in neighbors_map:
+                        neighbors_map[nk] = {
+                            "canonical_key": nk,
+                            "name": rec[n_col],
+                            "entity_type": rec[t_col] or "Concept",
+                        }
+
+        return {
+            "found": True,
+            "entity": entity_data,
+            "neighbors": list(neighbors_map.values()),
+            "edges": edges,
+        }
+
+    async def get_stats(self) -> GraphStats:
+        if not self.is_enabled:
+            return GraphStats(connected=False, backend="disabled")
+        driver = self._ensure_driver()
+        try:
+            async with driver.session(database=self._settings.neo4j_database) as session:
+                counts_res = await session.run(
+                    """
+                    OPTIONAL MATCH (e:Entity)
+                    WITH count(e) AS entities
+                    OPTIONAL MATCH (c:Conversation)
+                    WITH entities, count(c) AS conversations
+                    OPTIONAL MATCH (:Entity)-[r]->(:Entity)
+                    RETURN entities, conversations, count(r) AS relations
+                    """
+                )
+                counts = await counts_res.single()
+
+                src_res = await session.run(
+                    """
+                    MATCH (c:Conversation)
+                    RETURN c.source_ai AS source_ai, count(c) AS cnt
+                    """
+                )
+                sources: dict[str, int] = {}
+                async for rec in src_res:
+                    if rec["source_ai"]:
+                        sources[str(rec["source_ai"])] = int(rec["cnt"])
+
+                type_res = await session.run(
+                    """
+                    MATCH (e:Entity)
+                    RETURN coalesce(e.entity_type, 'Concept') AS etype, count(e) AS cnt
+                    """
+                )
+                entity_types: dict[str, int] = {}
+                async for rec in type_res:
+                    entity_types[str(rec["etype"])] = int(rec["cnt"])
+
+            return GraphStats(
+                connected=True,
+                backend="neo4j_aura",
+                entity_count=int(counts["entities"]) if counts else 0,
+                relation_count=int(counts["relations"]) if counts else 0,
+                conversation_count=int(counts["conversations"]) if counts else 0,
+                sources=sources,
+                entity_types=entity_types,
+            )
+        except Exception as exc:
+            logger.warning("Neo4j get_stats failed: %s", exc)
+            return GraphStats(connected=False, backend="neo4j_aura")
+
+    async def get_subgraph(
+        self,
+        *,
+        source_ai: str | None = None,
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        if not self.is_enabled:
+            return {"nodes": [], "edges": []}
+        driver = self._ensure_driver()
+        src_filter = source_ai.strip().lower() if source_ai else None
+
+        async with driver.session(database=self._settings.neo4j_database) as session:
+            node_res = await session.run(
+                """
+                MATCH (e:Entity)
+                WHERE $source_ai IS NULL OR $source_ai IN coalesce(e.source_ais, [])
+                RETURN e.canonical_key AS id,
+                       e.name AS label,
+                       coalesce(e.entity_type, 'Concept') AS entity_type,
+                       coalesce(e.summary, '') AS summary,
+                       coalesce(e.source_ais, []) AS source_ais,
+                       coalesce(e.mention_count, 1) AS mention_count
+                ORDER BY mention_count DESC
+                LIMIT $limit
+                """,
+                source_ai=src_filter,
+                limit=limit,
+            )
+            nodes = [
+                {
+                    "id": rec["id"],
+                    "label": rec["label"],
+                    "entity_type": rec["entity_type"],
+                    "summary": rec["summary"],
+                    "source_ais": list(rec["source_ais"] or []),
+                    "mention_count": int(rec["mention_count"] or 1),
+                }
+                async for rec in node_res
+            ]
+            node_ids = [n["id"] for n in nodes]
+            edges: list[dict[str, Any]] = []
+            if node_ids:
+                edge_res = await session.run(
+                    """
+                    MATCH (a:Entity)-[r]->(b:Entity)
+                    WHERE a.canonical_key IN $ids AND b.canonical_key IN $ids
+                      AND ($source_ai IS NULL OR r.source_ai = $source_ai)
+                    RETURN a.canonical_key AS source,
+                           b.canonical_key AS target,
+                           type(r) AS relation_type,
+                           coalesce(r.fact, '') AS fact,
+                           coalesce(r.source_ai, '') AS source_ai
+                    LIMIT $edge_limit
+                    """,
+                    ids=node_ids,
+                    source_ai=src_filter,
+                    edge_limit=limit * 3,
+                )
+                edges = [
+                    {
+                        "source": rec["source"],
+                        "target": rec["target"],
+                        "relation_type": rec["relation_type"],
+                        "fact": rec["fact"],
+                        "source_ai": rec["source_ai"],
+                    }
+                    async for rec in edge_res
+                ]
+        return {"nodes": nodes, "edges": edges}

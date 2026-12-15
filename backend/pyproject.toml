@@ -25,7 +25,12 @@ dependencies = [
     "mlx-vlm>=0.7.11; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-audio>=0.6.10; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "soundfile>=0.12.0",
+    "neo4j>=5.27.0",
+    "certifi>=2024.0.0",
 ]
+
+[project.scripts]
+rin-import-chats = "rin_assistant.interfaces.cli.import_chats:main"
 
 [project.optional-dependencies]
 dev = [

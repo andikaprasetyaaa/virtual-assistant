@@ -108,6 +108,17 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_conv_session ON conversation_messages(session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS graph_ingestion_checkpoints (
+    source_ai TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    entity_count INTEGER NOT NULL DEFAULT 0,
+    relation_count INTEGER NOT NULL DEFAULT 0,
+    ingested_at TEXT NOT NULL,
+    PRIMARY KEY (source_ai, external_id)
+);
 """
 
 

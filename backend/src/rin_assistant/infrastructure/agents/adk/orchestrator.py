@@ -25,6 +25,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
+from rin_assistant.application.use_cases.knowledge_graph import KnowledgeGraphUseCase
 from rin_assistant.application.use_cases.memory_knowledge import MemoryAndKnowledgeUseCase
 from rin_assistant.application.use_cases.reminders import ManageRemindersUseCase
 from rin_assistant.application.use_cases.tickets import ManageTicketsUseCase
@@ -60,6 +61,7 @@ class GoogleADKOrchestrator(AgentOrchestratorPort):
         memory_repo: MemoryRepository,
         skill_registry: SkillRegistry,
         connector_registry: ConnectorRegistry,
+        graph_uc: KnowledgeGraphUseCase | None = None,
     ) -> None:
         self._settings = settings
         self._tickets = tickets_uc
@@ -67,6 +69,7 @@ class GoogleADKOrchestrator(AgentOrchestratorPort):
         self._memory = memory_uc
         self._skills = skill_registry
         self._connectors = connector_registry
+        self._graph = graph_uc
 
         self._session_service = InMemorySessionService()
         self._memory_service = SQLiteADKMemoryService(memory_repo)
@@ -273,6 +276,43 @@ class GoogleADKOrchestrator(AgentOrchestratorPort):
                 ]
             }
 
+        async def search_knowledge_graph(
+            query: str, source_ai: str = ""
+        ) -> dict[str, Any]:
+            """Search connected cross-AI Knowledge Graph nodes & facts imported from ChatGPT, Claude, Gemini, etc."""
+            self._turn_tool_trace.append("tool:search_knowledge_graph")
+            if self._graph is None or not self._graph.is_enabled:
+                return {"enabled": False, "results": []}
+            hits = await self._graph.search_graph(
+                query,
+                source_ai=source_ai.strip() or None,
+                limit=6,
+            )
+            return {
+                "enabled": True,
+                "results": [
+                    {
+                        "name": h.name,
+                        "type": h.entity_type,
+                        "summary": h.summary,
+                        "source_ais": h.source_ais,
+                        "score": h.score,
+                        "connections": h.connections,
+                    }
+                    for h in hits
+                ],
+            }
+
+        async def explore_knowledge_entity(
+            entity_name: str, hops: int = 2
+        ) -> dict[str, Any]:
+            """Explore 1-2 hop connected entities and facts around a specific concept/project in Neo4j."""
+            self._turn_tool_trace.append("tool:explore_knowledge_entity")
+            if self._graph is None or not self._graph.is_enabled:
+                return {"enabled": False, "found": False, "neighbors": [], "edges": []}
+            res = await self._graph.explore_entity(entity_name, hops=hops)
+            return {"enabled": True, **res}
+
         async def list_orchestrator_capabilities() -> dict[str, Any]:
             """List all registered modular skills and external system integration connectors."""
             self._turn_tool_trace.append("tool:list_orchestrator_capabilities")
@@ -337,13 +377,24 @@ class GoogleADKOrchestrator(AgentOrchestratorPort):
         knowledge_memory_agent = LlmAgent(
             name="knowledge_memory_agent",
             model=model,
-            description="Stores and retrieves user long-term preferences, habits, decisions, and RAG knowledge documents.",
+            description=(
+                "Stores and retrieves user long-term preferences, habits, decisions, RAG knowledge documents, "
+                "and connected cross-AI Knowledge Graph memories (ChatGPT, Claude, Gemini)."
+            ),
             instruction=(
-                f"Kamu sub-agent memori jangka panjang & knowledge base milik {name}. {lang_hint} "
-                "Simpan preferensi/batasan penting user dan cari dokumen knowledge bila relevan. "
+                f"Kamu sub-agent memori jangka panjang, RAG, dan Knowledge Graph milik {name}. {lang_hint} "
+                "Simpan preferensi/batasan penting user, cari dokumen knowledge, dan gunakan "
+                "`search_knowledge_graph` / `explore_knowledge_entity` untuk menelusuri pengetahuan "
+                "lintas AI (ChatGPT, Claude, Gemini) bila relevan. "
                 "Awali jawaban dengan `[face:warm][anim:nod]`."
             ),
-            tools=[save_personal_memory, search_personal_memory, search_knowledge_base],
+            tools=[
+                save_personal_memory,
+                search_personal_memory,
+                search_knowledge_base,
+                search_knowledge_graph,
+                explore_knowledge_entity,
+            ],
         )
 
         system_integrator_agent = LlmAgent(
@@ -394,6 +445,7 @@ class GoogleADKOrchestrator(AgentOrchestratorPort):
                 schedule_proactive_reminder,
                 search_personal_memory,
                 search_knowledge_base,
+                search_knowledge_graph,
             ],
             sub_agents=[
                 task_ticket_agent,

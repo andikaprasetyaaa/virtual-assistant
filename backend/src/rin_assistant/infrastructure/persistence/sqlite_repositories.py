@@ -24,6 +24,7 @@ from rin_assistant.domain.entities.ticket import (
     TicketPriority,
     TicketStatus,
 )
+from rin_assistant.domain.ports.knowledge_graph import IngestionCheckpointRepository
 from rin_assistant.domain.ports.repositories import (
     ConversationRepository,
     KnowledgeRepository,
@@ -598,5 +599,79 @@ class SQLiteConversationRepository(ConversationRepository):
                 metadata=json.loads(r["metadata_json"] or "{}"),
                 created_at=_parse_dt(r["created_at"]) or datetime.now(UTC),
             )
+            for r in rows
+        ]
+
+
+class SQLiteIngestionCheckpointRepository(IngestionCheckpointRepository):
+    """Tracks ingested external AI conversation hashes for idempotent re-imports."""
+
+    def __init__(self, db: AsyncSQLiteDatabase) -> None:
+        self._db = db
+
+    async def get_hash(self, source_ai: str, external_id: str) -> str | None:
+        async with self._db.conn.execute(
+            "SELECT content_hash FROM graph_ingestion_checkpoints WHERE source_ai = ? AND external_id = ?",
+            (source_ai, external_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return str(row["content_hash"]) if row else None
+
+    async def mark_ingested(
+        self,
+        source_ai: str,
+        external_id: str,
+        content_hash: str,
+        title: str,
+        entity_count: int,
+        relation_count: int,
+    ) -> None:
+        now_iso = _iso(datetime.now(UTC))
+        await self._db.conn.execute(
+            """
+            INSERT INTO graph_ingestion_checkpoints (
+                source_ai, external_id, content_hash, title, entity_count, relation_count, ingested_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(source_ai, external_id) DO UPDATE SET
+                content_hash = excluded.content_hash,
+                title = excluded.title,
+                entity_count = excluded.entity_count,
+                relation_count = excluded.relation_count,
+                ingested_at = excluded.ingested_at
+            """,
+            (source_ai, external_id, content_hash, title, entity_count, relation_count, now_iso),
+        )
+        await self._db.conn.commit()
+
+    async def list_ingested(
+        self,
+        *,
+        source_ai: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, object]]:
+        if source_ai:
+            query = (
+                "SELECT source_ai, external_id, content_hash, title, entity_count, relation_count, ingested_at "
+                "FROM graph_ingestion_checkpoints WHERE source_ai = ? ORDER BY ingested_at DESC LIMIT ?"
+            )
+            params: tuple[object, ...] = (source_ai, limit)
+        else:
+            query = (
+                "SELECT source_ai, external_id, content_hash, title, entity_count, relation_count, ingested_at "
+                "FROM graph_ingestion_checkpoints ORDER BY ingested_at DESC LIMIT ?"
+            )
+            params = (limit,)
+        async with self._db.conn.execute(query, params) as cur:
+            rows = await cur.fetchall()
+        return [
+            {
+                "source_ai": r["source_ai"],
+                "external_id": r["external_id"],
+                "content_hash": r["content_hash"],
+                "title": r["title"],
+                "entity_count": r["entity_count"],
+                "relation_count": r["relation_count"],
+                "ingested_at": r["ingested_at"],
+            }
             for r in rows
         ]

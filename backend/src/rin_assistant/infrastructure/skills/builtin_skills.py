@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from rin_assistant.application.use_cases.knowledge_graph import KnowledgeGraphUseCase
 from rin_assistant.application.use_cases.memory_knowledge import MemoryAndKnowledgeUseCase
 from rin_assistant.application.use_cases.reminders import ManageRemindersUseCase
 from rin_assistant.application.use_cases.tickets import ManageTicketsUseCase
@@ -253,6 +254,78 @@ class KnowledgeSearchSkill(Skill):
                 "chunks": [
                     {"document": c.document_title, "score": c.score, "content": c.content}
                     for c in chunks
+                ]
+            },
+        )
+
+
+class KnowledgeGraphSkill(Skill):
+    def __init__(self, graph_uc: KnowledgeGraphUseCase) -> None:
+        self._graph = graph_uc
+
+    @property
+    def metadata(self) -> SkillMetadata:
+        return SkillMetadata(
+            name="knowledge_graph",
+            category="knowledge",
+            description=(
+                "Queries the cross-AI Neo4j AuraDB Knowledge Graph (memories imported from ChatGPT, "
+                "Claude, Gemini, and Markdown notes) for connected entities and facts."
+            ),
+            parameters_schema={
+                "action": "search|explore|stats",
+                "query": "str",
+                "entity_name": "str",
+                "source_ai": "str (optional)",
+            },
+        )
+
+    async def execute(self, params: dict[str, Any]) -> SkillResult:
+        action = str(params.get("action", "search")).lower()
+        if action == "stats":
+            stats = await self._graph.get_stats()
+            return SkillResult(
+                success=True,
+                summary=(
+                    f"Knowledge Graph ({stats.backend}): {stats.entity_count} entities, "
+                    f"{stats.relation_count} relations across {stats.conversation_count} chats."
+                ),
+                data={
+                    "connected": stats.connected,
+                    "backend": stats.backend,
+                    "entity_count": stats.entity_count,
+                    "relation_count": stats.relation_count,
+                    "conversation_count": stats.conversation_count,
+                    "sources": stats.sources,
+                },
+            )
+        if action == "explore":
+            name = str(params.get("entity_name") or params.get("query") or "")
+            res = await self._graph.explore_entity(name, hops=int(params.get("hops", 2)))
+            return SkillResult(
+                success=bool(res.get("found")),
+                summary=f"Explored neighborhood for '{name}'.",
+                data=res,
+            )
+        q = str(params.get("query", ""))
+        src = params.get("source_ai")
+        hits = await self._graph.search_graph(
+            q, source_ai=str(src) if src else None, limit=int(params.get("limit", 6))
+        )
+        return SkillResult(
+            success=True,
+            summary=f"Found {len(hits)} Knowledge Graph match(es).",
+            data={
+                "hits": [
+                    {
+                        "name": h.name,
+                        "type": h.entity_type,
+                        "summary": h.summary,
+                        "source_ais": h.source_ais,
+                        "score": h.score,
+                        "connections": h.connections,
+                    }
+                    for h in hits
                 ]
             },
         )

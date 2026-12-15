@@ -6,6 +6,7 @@ import asyncio
 import logging
 
 from rin_assistant.application.use_cases.chat import ConductConversationUseCase
+from rin_assistant.application.use_cases.knowledge_graph import KnowledgeGraphUseCase
 from rin_assistant.application.use_cases.memory_knowledge import MemoryAndKnowledgeUseCase
 from rin_assistant.application.use_cases.reminders import ManageRemindersUseCase
 from rin_assistant.application.use_cases.tickets import ManageTicketsUseCase
@@ -15,9 +16,15 @@ from rin_assistant.infrastructure.agents.langgraph.task_audit_graph import (
     LangGraphTaskWorkflowEngine,
 )
 from rin_assistant.infrastructure.channels.telegram.bot import TelegramBotAdapter
+from rin_assistant.infrastructure.graph.gemini_extractor import GeminiGraphExtractor
+from rin_assistant.infrastructure.graph.neo4j_adapter import (
+    Neo4jAuraKnowledgeGraphRepository,
+    NullKnowledgeGraphRepository,
+)
 from rin_assistant.infrastructure.persistence.database import AsyncSQLiteDatabase
 from rin_assistant.infrastructure.persistence.sqlite_repositories import (
     SQLiteConversationRepository,
+    SQLiteIngestionCheckpointRepository,
     SQLiteKnowledgeRepository,
     SQLiteMemoryRepository,
     SQLiteReminderRepository,
@@ -26,6 +33,7 @@ from rin_assistant.infrastructure.persistence.sqlite_repositories import (
 from rin_assistant.infrastructure.scheduler.proactive_scheduler import ProactiveScheduler
 from rin_assistant.infrastructure.skills.builtin_skills import (
     CriticalAdvisorSkill,
+    KnowledgeGraphSkill,
     KnowledgeSearchSkill,
     MemorySkill,
     ReminderSkill,
@@ -65,6 +73,15 @@ class AppContainer:
         self.memory_repo = SQLiteMemoryRepository(self.db)
         self.knowledge_repo = SQLiteKnowledgeRepository(self.db)
         self.conversation_repo = SQLiteConversationRepository(self.db)
+        self.checkpoint_repo = SQLiteIngestionCheckpointRepository(self.db)
+
+        # 1b. Neo4j AuraDB Cross-AI Knowledge Graph
+        self.graph_repo = (
+            Neo4jAuraKnowledgeGraphRepository(self.settings)
+            if self.settings.has_neo4j_config
+            else NullKnowledgeGraphRepository()
+        )
+        self.graph_extractor = GeminiGraphExtractor(self.settings)
 
         # 2. LangGraph Stateful Workflow Engine
         self.workflow_engine = LangGraphTaskWorkflowEngine(
@@ -84,6 +101,9 @@ class AppContainer:
             self.reminder_repo, self.ticket_repo, channels=[self.ws_hub]
         )
         self.memory_uc = MemoryAndKnowledgeUseCase(self.memory_repo, self.knowledge_repo)
+        self.graph_uc = KnowledgeGraphUseCase(
+            self.graph_repo, self.graph_extractor, self.checkpoint_repo
+        )
 
         # 5. Modular Skills & External Connector Registries
         self.skill_registry = SkillRegistry()
@@ -94,6 +114,7 @@ class AppContainer:
             ReminderSkill(self.reminders_uc),
             MemorySkill(self.memory_uc),
             KnowledgeSearchSkill(self.memory_uc),
+            KnowledgeGraphSkill(self.graph_uc),
         ):
             self.skill_registry.register(skill)
 
@@ -110,6 +131,7 @@ class AppContainer:
             memory_repo=self.memory_repo,
             skill_registry=self.skill_registry,
             connector_registry=self.connector_registry,
+            graph_uc=self.graph_uc,
         )
 
         # 7. Local 48kHz Natural Indonesian Voice (VoxCPM2-8bit MLX) + LFM3 fallback + Fluent ID STT
@@ -160,6 +182,12 @@ class AppContainer:
         self.settings.resolved_data_dir.mkdir(parents=True, exist_ok=True)
         await self.db.connect()
         await self.workflow_engine.initialize()
+        if self.graph_repo.is_enabled:
+            try:
+                await self.graph_repo.initialize()
+                logger.info("Neo4j AuraDB Knowledge Graph initialized")
+            except Exception as exc:
+                logger.warning("Neo4j AuraDB initialization skipped (%s)", exc)
         indexed = await self.memory_uc.sync_directory(self.settings.resolved_knowledge_dir)
         logger.info("Knowledge base synced: %d document(s)", indexed)
         if start_background:
@@ -176,4 +204,5 @@ class AppContainer:
         self.scheduler.stop()
         await self.telegram_bot.stop()
         await self.workflow_engine.close()
+        await self.graph_repo.close()
         await self.db.close()

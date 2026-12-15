@@ -182,3 +182,36 @@ class VoiceSynthesizeRequest(BaseModel):
 
 class SkillExecuteRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
+
+
+class GraphStatusDTO(BaseModel):
+    connected: bool
+    backend: str
+    entity_count: int = 0
+    relation_count: int = 0
+    conversation_count: int = 0
+    sources: dict[str, int] = Field(default_factory=dict)
+    entity_types: dict[str, int] = Field(default_factory=dict)
+
+
+class GraphImportReportDTO(BaseModel):
+    source_ai: str
+    total_conversations: int
+    imported_conversations: int
+    skipped_duplicates: int
+    skipped_trivial: int
+    failed_conversations: int
+    entities_upserted: int
+    relations_upserted: int
+    errors: list[str] = Field(default_factory=list)
+    dry_run: bool = False
+
+
+class GraphSearchHitDTO(BaseModel):
+    canonical_key: str
+    name: str
+    entity_type: str
+    summary: str
+    source_ais: list[str] = Field(default_factory=list)
+    score: float
+    connections: list[dict[str, Any]] = Field(default_factory=list)
