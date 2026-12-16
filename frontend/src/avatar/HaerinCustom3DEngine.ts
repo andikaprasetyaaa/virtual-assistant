@@ -43,9 +43,9 @@ export const HAERIN_STYLES: HaerinStyleMeta[] = [
   {
     id: 'haerin_360',
     name: 'Haerin Conservatory 360',
-    subtitle: '360° Interactive Live2D · Floral Conservatory · GLB Drop-In Ready',
-    rigUrl: '/live2d/haerin_360/rig.json?v=h360v2',
-    thumbUrl: '/live2d/haerin_360/thumb.jpg?v=h360v2',
+    subtitle: '48-Frame 360° Interactive Live2D · Floral Conservatory · GLB Drop-In Ready',
+    rigUrl: '/live2d/haerin_360/rig.json?v=h48',
+    thumbUrl: '/live2d/haerin_360/thumb.jpg?v=h48',
     accent: '#f472b6',
   },
 ];
@@ -62,8 +62,6 @@ export const INTERACTIVE_POSES: Array<{
   { id: 'spin', label: '360° Spin' },
   { id: 'dance', label: 'Dance' },
 ];
-
-const VIEW_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315] as const;
 
 interface EyeLandmark {
   u: number;
@@ -99,6 +97,12 @@ interface RigFileJson {
   depthUrl: string;
   thumbUrl: string;
   backgroundUrl?: string;
+  frameCount?: number;
+  atlasCols?: number;
+  atlasRows?: number;
+  cellWidth?: number;
+  cellHeight?: number;
+  atlases?: string[];
   views?: Record<string, string>;
   rig: RigSpec;
 }
@@ -438,10 +442,16 @@ const LIVE2D_VERTEX_SHADER = /* glsl */ `
 
 const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uCharMap;
-  uniform sampler2D uCharMapB;
-  uniform float uViewBlend;
-  uniform float uViewShiftA;
-  uniform float uViewShiftB;
+  uniform sampler2D uAtlas0;
+  uniform sampler2D uAtlas1;
+  uniform sampler2D uAtlas2;
+  uniform float uHasAtlas;
+  uniform float uFrameA;
+  uniform float uFrameB;
+  uniform float uAtlasBlend;
+  uniform float uFrontSharpWeight;
+  uniform vec2 uAtlasGrid;
+  uniform vec2 uCellPad;
   uniform float uFaceRigWeight;
   uniform vec2 uTexelSize;
   uniform float uAspect;
@@ -477,6 +487,25 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
 
   vec2 toGlUv(vec2 pImg) {
     return vec2(pImg.x, 1.0 - pImg.y);
+  }
+
+  vec4 sampleAtlas(float frameIdx, vec2 localGlUv) {
+    float idx = floor(frameIdx + 0.5);
+    vec2 clUv = clamp(localGlUv, uCellPad, vec2(1.0) - uCellPad);
+    float cellsPerAtlas = uAtlasGrid.x * uAtlasGrid.y;
+    float localIdx = mod(idx, cellsPerAtlas);
+    float col = mod(localIdx, uAtlasGrid.x);
+    float row = floor(localIdx / uAtlasGrid.x);
+    vec2 atlasUv = vec2(
+      (col + clUv.x) / uAtlasGrid.x,
+      (uAtlasGrid.y - 1.0 - row + clUv.y) / uAtlasGrid.y
+    );
+    if (idx < cellsPerAtlas - 0.5) {
+      return texture2D(uAtlas0, atlasUv);
+    } else if (idx < cellsPerAtlas * 2.0 - 0.5) {
+      return texture2D(uAtlas1, atlasUv);
+    }
+    return texture2D(uAtlas2, atlasUv);
   }
 
   void applyEye(
@@ -632,49 +661,57 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
       }
     }
 
-    // 4) Dual-View 360° Turntable Sampling (Premultiplied Alpha -> ZERO ghosting!)
-    vec2 uvA = vec2(clamp(pImg.x + uViewShiftA, 0.0, 1.0), clamp(1.0 - pImg.y, 0.0, 1.0));
-    vec4 texA = texture2D(uCharMap, uvA);
-    vec3 colA = texA.rgb;
-
-    if (rigW > 0.02) {
-      float sparkleTotal = clamp(sparkL + sparkR, 0.0, 1.0);
-      if (sparkleTotal > 0.01) {
-        colA = mix(colA, vec3(1.0, 0.99, 1.0), sparkleTotal * 0.60);
+    // 4) 48-Frame 3-Atlas 360° Turntable + Full-Res Crisp 0° Live2D Master (Premultiplied Alpha -> ZERO ghosting!)
+    vec4 pm;
+    float needFront = (uHasAtlas < 0.5) ? 1.0 : uFrontSharpWeight;
+    if (needFront < 0.996 && uHasAtlas > 0.5) {
+      vec4 tA = sampleAtlas(uFrameA, vUv);
+      vec4 pmA = vec4(tA.rgb * tA.a, tA.a);
+      if (uAtlasBlend > 0.004) {
+        vec4 tB = sampleAtlas(uFrameB, vUv);
+        vec4 pmB = vec4(tB.rgb * tB.a, tB.a);
+        pm = mix(pmA, pmB, uAtlasBlend);
+      } else {
+        pm = pmA;
       }
-      if (lidL > 0.005) colA = mix(colA, skinL, lidL);
-      if (lidR > 0.005) colA = mix(colA, skinR, lidR);
-      float creaseTotal = max(creaseL, creaseR);
-      if (creaseTotal > 0.005) colA = mix(colA, vec3(0.56, 0.37, 0.35), creaseTotal);
-      float lashTotal = max(lashL, lashR);
-      if (lashTotal > 0.005) colA = mix(colA, vec3(0.14, 0.09, 0.10), lashTotal * 0.92);
-      if (mouthCavityMask > 0.005) colA = mix(colA, mouthCavityColor, mouthCavityMask);
-      if (uBlush > 0.01) {
-        vec2 chkL = vec2(uEyeL.x - uEyeL.z * 0.18, uEyeL.y + uEyeL.w * 2.55);
-        vec2 chkR = vec2(uEyeR.x + uEyeR.z * 0.18, uEyeR.y + uEyeR.w * 2.55);
-        vec2 dCL = (pImg - chkL) / vec2(uEyeL.z * 1.35, uEyeL.w * 1.35);
-        vec2 dCR = (pImg - chkR) / vec2(uEyeR.z * 1.35, uEyeR.w * 1.35);
-        float bMask = clamp(exp(-dot(dCL, dCL) * 1.45) + exp(-dot(dCR, dCR) * 1.45), 0.0, 1.0);
-        colA = mix(colA, vec3(0.99, 0.58, 0.64), bMask * uBlush * rigW * 0.14);
-      }
-    }
-
-    vec3 col;
-    float outAlpha;
-    if (uViewBlend > 0.004) {
-      vec2 uvB = vec2(clamp(vUv.x + uViewShiftB, 0.0, 1.0), vUv.y);
-      vec4 texB = texture2D(uCharMapB, uvB);
-      vec4 pmA = vec4(colA * texA.a, texA.a);
-      vec4 pmB = vec4(texB.rgb * texB.a, texB.a);
-      vec4 pm = mix(pmA, pmB, uViewBlend);
-      if (pm.a < 0.015) discard;
-      col = pm.rgb / max(pm.a, 0.001);
-      outAlpha = pm.a;
     } else {
-      if (texA.a < 0.015) discard;
-      col = colA;
-      outAlpha = texA.a;
+      pm = vec4(0.0);
     }
+
+    if (needFront > 0.004) {
+      vec2 uvFront = vec2(clamp(pImg.x, 0.0, 1.0), clamp(1.0 - pImg.y, 0.0, 1.0));
+      vec4 texFront = texture2D(uCharMap, uvFront);
+      vec3 colF = texFront.rgb;
+
+      if (rigW > 0.02) {
+        float sparkleTotal = clamp(sparkL + sparkR, 0.0, 1.0);
+        if (sparkleTotal > 0.01) {
+          colF = mix(colF, vec3(1.0, 0.99, 1.0), sparkleTotal * 0.60);
+        }
+        if (lidL > 0.005) colF = mix(colF, skinL, lidL);
+        if (lidR > 0.005) colF = mix(colF, skinR, lidR);
+        float creaseTotal = max(creaseL, creaseR);
+        if (creaseTotal > 0.005) colF = mix(colF, vec3(0.56, 0.37, 0.35), creaseTotal);
+        float lashTotal = max(lashL, lashR);
+        if (lashTotal > 0.005) colF = mix(colF, vec3(0.14, 0.09, 0.10), lashTotal * 0.92);
+        if (mouthCavityMask > 0.005) colF = mix(colF, mouthCavityColor, mouthCavityMask);
+        if (uBlush > 0.01) {
+          vec2 chkL = vec2(uEyeL.x - uEyeL.z * 0.18, uEyeL.y + uEyeL.w * 2.55);
+          vec2 chkR = vec2(uEyeR.x + uEyeR.z * 0.18, uEyeR.y + uEyeR.w * 2.55);
+          vec2 dCL = (pImg - chkL) / vec2(uEyeL.z * 1.35, uEyeL.w * 1.35);
+          vec2 dCR = (pImg - chkR) / vec2(uEyeR.z * 1.35, uEyeR.w * 1.35);
+          float bMask = clamp(exp(-dot(dCL, dCL) * 1.45) + exp(-dot(dCR, dCR) * 1.45), 0.0, 1.0);
+          colF = mix(colF, vec3(0.99, 0.58, 0.64), bMask * uBlush * rigW * 0.14);
+        }
+      }
+
+      vec4 pmFront = vec4(colF * texFront.a, texFront.a);
+      pm = (needFront > 0.996) ? pmFront : mix(pm, pmFront, needFront);
+    }
+
+    if (pm.a < 0.015) discard;
+    vec3 col = pm.rgb / max(pm.a, 0.001);
+    float outAlpha = pm.a;
 
     // 5) Real-Time Conservatory Ambient Harmony + Soft Volumetric Depth Sheen (ZERO outline!)
     col *= uAmbientTint;
@@ -751,11 +788,13 @@ export class HaerinCustom3DEngine {
   private readonly sparkleTex: THREE.CanvasTexture;
   private readonly petalTex: THREE.CanvasTexture;
 
-  // Active Live2D 360° Character Mesh + Dual-Texture Turntable Array
+  // Active Live2D 360° Character Mesh + 48-Frame 3-Atlas WebP Turntable
   private charMesh: THREE.Mesh | null = null;
   private charUniforms: Record<string, THREE.IUniform> | null = null;
   private activeRig: RigSpec | null = null;
-  private viewTextures: Array<THREE.Texture | null> = new Array(8).fill(null);
+  private frontTex: THREE.Texture | null = null;
+  private atlasTextures: THREE.Texture[] = [];
+  private atlasFrameCount = 48;
   private depthTex: THREE.Texture | null = null;
   private readonly charGroup = new THREE.Group();
 
@@ -765,10 +804,11 @@ export class HaerinCustom3DEngine {
   private readonly glbKeyLight = new THREE.DirectionalLight(0xfff8ef, 2.2);
   private readonly glbRimLight = new THREE.DirectionalLight(0xd4c6ff, 1.15);
 
-  // Continuous 360° Turntable Orbit State
+  // Continuous Spring-Damped 360° Turntable Orbit State (drag + mouse-wheel/trackpad!)
   private orbitAngleDeg = 0;
+  private targetOrbitDeg = 0;
   private orbitVelDeg = 0;
-  private orbitTargetDeg: number | null = null;
+  private lastWheelMs = 0;
   private spinBaseAngleDeg = 0;
   private lastReportedOrbitDeg = 0;
 
@@ -927,7 +967,9 @@ export class HaerinCustom3DEngine {
     if (this.demoMode?.startsWith('angle_')) {
       const parsed = Number.parseFloat(this.demoMode.replace('angle_', ''));
       if (Number.isFinite(parsed)) {
-        this.orbitAngleDeg = ((parsed % 360) + 360) % 360;
+        const norm = ((parsed % 360) + 360) % 360;
+        this.orbitAngleDeg = norm;
+        this.targetOrbitDeg = norm;
       }
     }
 
@@ -1168,6 +1210,7 @@ export class HaerinCustom3DEngine {
     this.container.addEventListener('pointermove', this.handlePointerMove);
     this.container.addEventListener('pointerleave', this.handlePointerLeave);
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.addEventListener('wheel', this.handleWheel, { passive: false });
     window.addEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.addEventListener('dblclick', this.handleDoubleClick);
 
@@ -1277,7 +1320,7 @@ export class HaerinCustom3DEngine {
 
   resetOrbitToFront(): void {
     this.orbitVelDeg = 0;
-    this.orbitTargetDeg = this.orbitAngleDeg + shortestAngleDeltaDeg(this.orbitAngleDeg, 0);
+    this.targetOrbitDeg = this.orbitAngleDeg + shortestAngleDeltaDeg(this.orbitAngleDeg, 0);
   }
 
   async setStyle(styleId: HaerinStyleId): Promise<void> {
@@ -1290,29 +1333,36 @@ export class HaerinCustom3DEngine {
       const data = (await resp.json()) as RigFileJson;
       if (this.disposed || seq !== this.loadSeq) return;
 
-      const viewUrls = VIEW_ANGLES.map((deg) => data.views?.[String(deg)] ?? data.characterUrl);
-      const loadPromises = [
-        ...viewUrls.map((u) => this.texLoader.loadAsync(u)),
+      const atlasUrls = data.atlases ?? [];
+      const [frontTex, loadedAtlases, dTex, bTex] = await Promise.all([
+        this.texLoader.loadAsync(data.characterUrl),
+        Promise.all(atlasUrls.map((u) => this.texLoader.loadAsync(u))),
         this.texLoader.loadAsync(data.depthUrl),
         data.backgroundUrl ? this.texLoader.loadAsync(data.backgroundUrl) : Promise.resolve(null),
-      ] as const;
-
-      const results = await Promise.all(loadPromises);
-      const loadedViews = results.slice(0, 8) as THREE.Texture[];
-      const dTex = results[8] as THREE.Texture;
-      const bTex = results[9] as THREE.Texture | null;
+      ]);
 
       if (this.disposed || seq !== this.loadSeq) {
-        loadedViews.forEach((t) => t.dispose());
+        frontTex.dispose();
+        loadedAtlases.forEach((t) => t.dispose());
         dTex.dispose();
         bTex?.dispose();
         return;
       }
 
       const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-      for (const tex of loadedViews) {
+      frontTex.colorSpace = THREE.SRGBColorSpace;
+      frontTex.generateMipmaps = false;
+      frontTex.minFilter = THREE.LinearFilter;
+      frontTex.magFilter = THREE.LinearFilter;
+      frontTex.anisotropy = maxAniso;
+      frontTex.wrapS = THREE.ClampToEdgeWrapping;
+      frontTex.wrapT = THREE.ClampToEdgeWrapping;
+
+      for (const tex of loadedAtlases) {
         tex.colorSpace = THREE.SRGBColorSpace;
-        tex.anisotropy = maxAniso;
+        tex.generateMipmaps = false;
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
         tex.wrapS = THREE.ClampToEdgeWrapping;
         tex.wrapT = THREE.ClampToEdgeWrapping;
       }
@@ -1333,7 +1383,17 @@ export class HaerinCustom3DEngine {
       }
 
       this.clearGlbModel();
-      this.mountLive2DMesh(loadedViews, dTex, data.rig);
+      this.mountLive2DMesh(
+        frontTex,
+        loadedAtlases,
+        dTex,
+        data.rig,
+        data.frameCount ?? 48,
+        data.atlasCols ?? 4,
+        data.atlasRows ?? 4,
+        data.cellWidth ?? 512,
+        data.cellHeight ?? 768,
+      );
       this.callbacks.onStyleChanged?.(meta);
       this.callbacks.onLoadingChange?.(false);
     } catch (err) {
@@ -1370,8 +1430,8 @@ export class HaerinCustom3DEngine {
         this.glbRoot = root;
         this.charGroup.add(root);
         this.orbitAngleDeg = 0;
+        this.targetOrbitDeg = 0;
         this.orbitVelDeg = 0;
-        this.orbitTargetDeg = null;
         this.cameraPreset = 'orbit';
         this.setCameraPreset('orbit', true);
         this.callbacks.onInteractionToast?.(`Model 3D "${file.name}" dimuat (drag untuk putar 360°)`);
@@ -1425,7 +1485,9 @@ export class HaerinCustom3DEngine {
       };
       this.clearGlbModel();
       this.orbitAngleDeg = 0;
-      this.mountLive2DMesh(new Array(8).fill(cTex), dTex, rig);
+      this.targetOrbitDeg = 0;
+      this.orbitVelDeg = 0;
+      this.mountLive2DMesh(cTex, [], dTex, rig, 1, 4, 4, img?.width || 512, img?.height || 768);
       this.callbacks.onInteractionToast?.(`Portrait "${file.name}" siap dianimasikan`);
     } finally {
       URL.revokeObjectURL(url);
@@ -1446,10 +1508,22 @@ export class HaerinCustom3DEngine {
     this.glbRoot = null;
   }
 
-  private mountLive2DMesh(views: THREE.Texture[], dTex: THREE.Texture, rig: RigSpec): void {
+  private mountLive2DMesh(
+    frontTex: THREE.Texture,
+    atlases: THREE.Texture[],
+    dTex: THREE.Texture,
+    rig: RigSpec,
+    frameCount = 48,
+    atlasCols = 4,
+    atlasRows = 4,
+    cellWidth = 512,
+    cellHeight = 768,
+  ): void {
     this.disposeActiveMesh();
 
-    this.viewTextures = views;
+    this.frontTex = frontTex;
+    this.atlasTextures = atlases;
+    this.atlasFrameCount = Math.max(1, frameCount);
     this.depthTex = dTex;
     this.activeRig = rig;
 
@@ -1457,12 +1531,19 @@ export class HaerinCustom3DEngine {
     const planeW = planeH * rig.aspect;
     const geo = new THREE.PlaneGeometry(planeW, planeH, 48, 64);
 
+    const hasAtlas = atlases.length >= 3 ? 1 : 0;
     const uniforms: Record<string, THREE.IUniform> = {
-      uCharMap: { value: views[0] },
-      uCharMapB: { value: views[1] ?? views[0] },
-      uViewBlend: { value: 0 },
-      uViewShiftA: { value: 0 },
-      uViewShiftB: { value: 0 },
+      uCharMap: { value: frontTex },
+      uAtlas0: { value: atlases[0] ?? frontTex },
+      uAtlas1: { value: atlases[1] ?? atlases[0] ?? frontTex },
+      uAtlas2: { value: atlases[2] ?? atlases[0] ?? frontTex },
+      uHasAtlas: { value: hasAtlas },
+      uFrameA: { value: 0 },
+      uFrameB: { value: 0 },
+      uAtlasBlend: { value: 0 },
+      uFrontSharpWeight: { value: 1 },
+      uAtlasGrid: { value: new THREE.Vector2(atlasCols, atlasRows) },
+      uCellPad: { value: new THREE.Vector2(0.5 / Math.max(1, cellWidth), 0.5 / Math.max(1, cellHeight)) },
       uFaceRigWeight: { value: 1 },
       uDepthMap: { value: dTex },
       uTexelSize: { value: new THREE.Vector2(1 / rig.width, 1 / rig.height) },
@@ -1532,13 +1613,13 @@ export class HaerinCustom3DEngine {
     if (pose === 'spin') {
       this.activePose = 'spin';
       this.poseTimer = 0;
-      this.poseDuration = 3.4;
+      this.poseDuration = 3.6;
       this.orbitVelDeg = 0;
-      this.orbitTargetDeg = null;
       this.spinBaseAngleDeg = Math.round(this.orbitAngleDeg / 360) * 360;
+      this.targetOrbitDeg = this.orbitAngleDeg;
       this.spawnReactionBurst('sparkle', 8);
       if (showToast) {
-        this.callbacks.onInteractionToast?.('360° Turntable Showcase');
+        this.callbacks.onInteractionToast?.('360° Smooth 48-Frame Showcase');
       }
       return;
     }
@@ -1713,13 +1794,36 @@ export class HaerinCustom3DEngine {
       const dy = (e.clientY - this.dragLast.y) / Math.max(220, rect.height);
       this.dragLast = { x: e.clientX, y: e.clientY };
 
-      // Drag right -> front turns right (315 -> 270 -> 180); drag left -> front turns left (45 -> 90 -> 180)
+      // Drag right -> front turns right; drag left -> front turns left
       const degDelta = -dx * 250;
-      this.orbitAngleDeg += degDelta;
-      this.orbitVelDeg = degDelta * 36;
-      this.orbitTargetDeg = null;
+      this.targetOrbitDeg += degDelta;
+      const instVel = degDelta / Math.max(0.012, this.smoothDt);
+      this.orbitVelDeg = THREE.MathUtils.clamp(
+        THREE.MathUtils.lerp(this.orbitVelDeg, instVel, 0.52),
+        -420,
+        420,
+      );
       this.dragPitchOffset = THREE.MathUtils.clamp(this.dragPitchOffset - dy * 0.48, -0.32, 0.32);
     }
+  };
+
+  private handleWheel = (e: WheelEvent): void => {
+    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    const dx = e.deltaX * scale;
+    const dy = e.deltaY * scale;
+    const raw = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+    if (Math.abs(raw) < 0.01) return;
+    e.preventDefault();
+
+    if (this.activePose === 'spin') {
+      this.activePose = null;
+      this.poseTimer = 0;
+      this.callbacks.onActivePoseChange?.(null);
+    }
+    const degDelta = THREE.MathUtils.clamp(raw, -120, 120) * 0.24;
+    this.targetOrbitDeg += degDelta;
+    this.orbitVelDeg = 0;
+    this.lastWheelMs = performance.now();
   };
 
   private handlePointerLeave = (): void => {
@@ -1733,7 +1837,12 @@ export class HaerinCustom3DEngine {
     this.isDragging = true;
     this.dragLast = { x: e.clientX, y: e.clientY };
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
-    this.orbitTargetDeg = null;
+    if (this.activePose === 'spin') {
+      this.activePose = null;
+      this.poseTimer = 0;
+      this.callbacks.onActivePoseChange?.(null);
+    }
+    this.targetOrbitDeg = this.orbitAngleDeg;
     this.orbitVelDeg = 0;
     this.renderer.domElement.style.cursor = 'grabbing';
   };
@@ -1794,37 +1903,43 @@ export class HaerinCustom3DEngine {
 
     // Speak-to-front focus: automatically turn gently back toward user when speaking
     if (lip.isSpeaking && !this.isDragging && !this.demoMode && this.activePose !== 'spin') {
-      const off = Math.abs(shortestAngleDeltaDeg(0, this.orbitAngleDeg));
-      if (off > 10 && this.orbitTargetDeg === null) {
+      const off = Math.abs(shortestAngleDeltaDeg(0, this.targetOrbitDeg));
+      if (off > 10) {
         this.resetOrbitToFront();
       }
     }
 
-    // Continuous 360° Turntable Physics (inertial glide + smooth return-to-front)
-    if (!this.isDragging) {
+    // Silky Spring-Damped 360° Turntable Physics (drag + wheel/trackpad, ZERO 45° snap-back!)
+    if (!this.isDragging && this.activePose !== 'spin') {
       const pitchDecay = 1 - Math.exp(-3.4 * dt);
       this.dragPitchOffset = THREE.MathUtils.lerp(this.dragPitchOffset, 0, pitchDecay);
 
-      if (this.orbitTargetDeg !== null) {
-        const diff = this.orbitTargetDeg - this.orbitAngleDeg;
-        if (Math.abs(diff) < 0.25) {
-          this.orbitAngleDeg = ((this.orbitTargetDeg % 360) + 360) % 360;
-          this.orbitTargetDeg = null;
-        } else {
-          this.orbitAngleDeg += diff * (1 - Math.exp(-7.5 * dt));
-        }
-      } else if (Math.abs(this.orbitVelDeg) > 22.0) {
-        this.orbitAngleDeg += this.orbitVelDeg * dt;
-        this.orbitVelDeg *= Math.exp(-6.2 * dt);
-      } else if (!this.demoMode && this.activePose !== 'spin') {
-        // Magnetic detent to nearest crisp 45° canonical view after drag stops -> ZERO stationary ghosting!
-        this.orbitVelDeg = 0;
-        const nearest = Math.round(this.orbitAngleDeg / 45) * 45;
-        if (Math.abs(nearest - this.orbitAngleDeg) > 0.15) {
-          this.orbitTargetDeg = nearest;
-        }
+      if (Math.abs(this.orbitVelDeg) > 1.5) {
+        this.targetOrbitDeg += this.orbitVelDeg * dt;
+        this.orbitVelDeg *= Math.exp(-5.4 * dt);
       } else {
         this.orbitVelDeg = 0;
+        if (!this.demoMode && performance.now() - this.lastWheelMs > 120) {
+          // Imperceptible ±3.7° idle detent onto the nearest of 48 crisp frames -> ZERO stationary ghosting!
+          const stepDeg = 360 / this.atlasFrameCount;
+          const offFront = shortestAngleDeltaDeg(this.targetOrbitDeg, 0);
+          const snapped =
+            Math.abs(offFront) <= 5.5
+              ? this.targetOrbitDeg + offFront
+              : Math.round(this.targetOrbitDeg / stepDeg) * stepDeg;
+          if (Math.abs(snapped - this.targetOrbitDeg) > 0.05) {
+            this.targetOrbitDeg = snapped;
+          }
+        }
+      }
+    }
+
+    if (this.activePose !== 'spin') {
+      const diff = this.targetOrbitDeg - this.orbitAngleDeg;
+      if (Math.abs(diff) > 0.01) {
+        this.orbitAngleDeg += diff * (1 - Math.exp(-14.0 * dt));
+      } else {
+        this.orbitAngleDeg = this.targetOrbitDeg;
       }
     }
 
@@ -1918,6 +2033,7 @@ export class HaerinCustom3DEngine {
       if (this.activePose === 'spin') {
         const pU = Math.min(1, this.poseTimer / this.poseDuration);
         this.orbitAngleDeg = this.spinBaseAngleDeg + smooth01(pU) * 360;
+        this.targetOrbitDeg = this.orbitAngleDeg;
       }
       this.charGroup.rotation.y = -THREE.MathUtils.degToRad(this.orbitAngleDeg);
       this.charGroup.rotation.x = this.dragPitchOffset * 0.45;
@@ -1943,28 +2059,24 @@ export class HaerinCustom3DEngine {
     const u = this.charUniforms!;
     const t = this.elapsed;
 
-    // 1) Resolve 360° Spin showcase or active drag turntable angle
+    // 1) Resolve 360° Spin showcase or silky 48-frame (7.5°/step) spring turntable angle
     if (this.activePose === 'spin') {
       const pU = Math.min(1, this.poseTimer / this.poseDuration);
       this.orbitAngleDeg = this.spinBaseAngleDeg + smooth01(pU) * 360;
+      this.targetOrbitDeg = this.orbitAngleDeg;
     }
 
     const normDeg = ((this.orbitAngleDeg % 360) + 360) % 360;
-    const idxA = Math.floor(normDeg / 45) % 8;
-    const idxB = (idxA + 1) % 8;
-    const localT = (normDeg - idxA * 45) / 45;
-    // Silky continuous cross-dissolve across sectors (paired with magnetic snap to crisp 45° views when idle!)
-    const rawBlend = smooth01((localT - 0.14) / 0.72);
-    const shiftWeight = Math.sin(rawBlend * Math.PI);
-    const frontSwap = idxB === 0;
-    const slotAIdx = frontSwap ? 0 : idxA;
-    const slotBIdx = frontSwap ? idxA : idxB;
-    const viewBlend = frontSwap ? 1.0 - rawBlend : rawBlend;
-    const shiftA = frontSwap ? 0.012 * shiftWeight : -0.012 * shiftWeight;
-    const shiftB = frontSwap ? -0.012 * shiftWeight : 0.012 * shiftWeight;
+    const nFrames = this.atlasFrameCount;
+    const fFloat = (normDeg / 360) * nFrames;
+    const frameA = Math.floor(fFloat) % nFrames;
+    const frameB = (frameA + 1) % nFrames;
+    const frac = fFloat - Math.floor(fFloat);
+    const atlasBlend = smooth01((frac - 0.22) / 0.56);
 
     const distFromFrontDeg = Math.abs(shortestAngleDeltaDeg(0, normDeg));
-    const faceRigWeight = 1.0 - smooth01((distFromFrontDeg - 8.0) / 14.0);
+    const frontSharpWeight = 1.0 - smooth01((distFromFrontDeg - 2.5) / 4.5);
+    const faceRigWeight = 1.0 - smooth01((distFromFrontDeg - 2.5) / 5.0);
 
     // 2) Autonomous human saccades & breathing
     this.pointerIdleTimer += dt;
@@ -2416,11 +2528,10 @@ export class HaerinCustom3DEngine {
     this.charGroup.rotation.y = this.smoothYaw * 0.14 * faceRigWeight;
     this.charGroup.rotation.x = -this.smoothPitch * 0.06;
 
-    u.uCharMap.value = this.viewTextures[slotAIdx] ?? this.viewTextures[0];
-    u.uCharMapB.value = this.viewTextures[slotBIdx] ?? this.viewTextures[slotAIdx] ?? this.viewTextures[0];
-    u.uViewBlend.value = viewBlend;
-    u.uViewShiftA.value = shiftA;
-    u.uViewShiftB.value = shiftB;
+    u.uFrameA.value = frameA;
+    u.uFrameB.value = frameB;
+    u.uAtlasBlend.value = atlasBlend;
+    u.uFrontSharpWeight.value = frontSharpWeight;
     u.uFaceRigWeight.value = faceRigWeight;
 
     u.uTime.value = t;
@@ -2464,14 +2575,18 @@ export class HaerinCustom3DEngine {
       (this.charMesh.material as THREE.Material).dispose();
       this.charMesh = null;
     }
+    if (this.frontTex) {
+      this.frontTex.dispose();
+      this.frontTex = null;
+    }
     const seen = new Set<THREE.Texture>();
-    for (const tex of this.viewTextures) {
+    for (const tex of this.atlasTextures) {
       if (tex && !seen.has(tex)) {
         seen.add(tex);
         tex.dispose();
       }
     }
-    this.viewTextures = new Array(8).fill(null);
+    this.atlasTextures = [];
     this.depthTex?.dispose();
     this.depthTex = null;
     this.charUniforms = null;
@@ -2488,6 +2603,7 @@ export class HaerinCustom3DEngine {
     this.container.removeEventListener('pointermove', this.handlePointerMove);
     this.container.removeEventListener('pointerleave', this.handlePointerLeave);
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.removeEventListener('wheel', this.handleWheel);
     window.removeEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.removeEventListener('dblclick', this.handleDoubleClick);
     this.disposeActiveMesh();

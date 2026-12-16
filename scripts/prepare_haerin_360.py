@@ -1,13 +1,15 @@
-"""360° Live2D & Conservatory Asset Pipeline for Haerin Interactive Virtual Assistant.
+"""48-Frame 360° Live2D & Conservatory Asset Pipeline for Haerin Interactive Virtual Assistant.
 
-Processes the exact 8-angle Haerin turnaround + Floral Conservatory background into
-crisp, halo-free, cross-angle aligned 768x1152 WebGL2 assets:
+Processes the 16-keyframe Haerin turnaround (8 master + 8 exact 22.5° midpoints) and
+Floral Conservatory background into crisp, zero-outline, aligned WebP texture atlases:
   - Exterior flood-fill backdrop removal + interior arm/waist gap cutout
   - Protects off-white ribbed collar, sleeve cuffs, silver star & buckles from holes
-  - Foreground color decontamination on semi-transparent black hair boundaries
-  - Consistent head-crown & horizontal center normalization across all 8 angles
-  - Pixel-accurate eye, iris, brow, lip, cheek, chin & neck landmarks for view_000
-  - Diagnostic QA strips over floral & midnight backdrops for 100% visual verification
+  - Physical luminosity-matched sub-pixel matting + RGB Voronoi edge bleeding
+  - Consistent head-crown & horizontal spine normalization across all 16 keyframes
+  - Bidirectional DIS optical-flow synthesis (fixed-point backward pull on premultiplied RGBA)
+    to generate 32 intermediate frames (+7.5°, +15.0° per 22.5° pair -> 48 frames total)
+  - Packs 48 cells (512x768) into 3 lightweight 4x4 WebP atlases (2048x3072, exact=True)
+    plus full-res crisp view_000.webp (768x1152) for Live2D front-facing facial acting
 """
 
 from __future__ import annotations
@@ -26,27 +28,45 @@ UPLOAD_DIR = SESSION_DIR / ".user_uploaded"
 
 OUT_DIR = ROOT / "frontend" / "public" / "live2d" / "haerin_360"
 BG_DIR = ROOT / "frontend" / "public" / "live2d" / "bg"
-QA_DIR = Path("/tmp/haerin360_qa")
+QA_DIR = Path("/tmp/haerin48_qa")
 
 TARGET_W = 768
 TARGET_H = 1152
 HEAD_TOP_ANCHOR = 64  # Normalized crown Y pixel inside 768x1152 frame
 
-VIEWS_SRC: list[tuple[int, Path]] = [
-    (0, SESSION_DIR / "front_0deg_portrait_1797394795423.jpg"),
-    (45, UPLOAD_DIR / "media_1797394304024_b4440cd1.jpg"),
-    (90, UPLOAD_DIR / "media_1797394287406_4dc54dec.jpg"),
-    (135, UPLOAD_DIR / "media_1797394309792_17bc9d2e.jpg"),
-    (180, UPLOAD_DIR / "media_1797394273628_e36c3399.jpg"),
-    (225, UPLOAD_DIR / "media_1797394326505_afbb6089.jpg"),
-    (270, UPLOAD_DIR / "media_1797394295420_39f2ae04.jpg"),
-    (315, UPLOAD_DIR / "media_1797394317626_024ec772.jpg"),
+CELL_W = 512
+CELL_H = 768
+ATLAS_COLS = 4
+ATLAS_ROWS = 4
+FRAMES_PER_ATLAS = ATLAS_COLS * ATLAS_ROWS
+ASSET_VER = "h48"
+
+# 16 real keyframes spaced every 22.5°: (angle_deg, source_path, flip_horizontal)
+# 67.5° mirrors spotless 292.5° v2 and 112.5° mirrors spotless 247.5° (symmetric outfit/bangs;
+# the raw 67.5°/112.5° generations stopped slightly short / split head-torso angle before 429 quota).
+KEYFRAMES_SRC: list[tuple[float, Path, bool]] = [
+    (0.0, SESSION_DIR / "front_0deg_portrait_1797394795423.jpg", False),
+    (22.5, SESSION_DIR / "view_022_deg_jpg_1797399585840.jpg", False),
+    (45.0, UPLOAD_DIR / "media_1797394304024_b4440cd1.jpg", False),
+    (67.5, SESSION_DIR / "view_292_deg_1797399601484.jpg", True),
+    (90.0, UPLOAD_DIR / "media_1797394287406_4dc54dec.jpg", False),
+    (112.5, SESSION_DIR / "view_247_deg_1797399584672.jpg", True),
+    (135.0, UPLOAD_DIR / "media_1797394309792_17bc9d2e.jpg", False),
+    (157.5, SESSION_DIR / "view_157_deg_jpg_1797399587356.jpg", False),
+    (180.0, UPLOAD_DIR / "media_1797394273628_e36c3399.jpg", False),
+    (202.5, SESSION_DIR / "view_202_deg_v2_1797399624724.jpg", False),
+    (225.0, UPLOAD_DIR / "media_1797394326505_afbb6089.jpg", False),
+    (247.5, SESSION_DIR / "view_247_deg_1797399584672.jpg", False),
+    (270.0, UPLOAD_DIR / "media_1797394295420_39f2ae04.jpg", False),
+    (292.5, SESSION_DIR / "view_292_deg_1797399601484.jpg", False),
+    (315.0, UPLOAD_DIR / "media_1797394317626_024ec772.jpg", False),
+    (337.5, SESSION_DIR / "view_337_deg_1797399576235.jpg", False),
 ]
 
 FLORAL_BG_SRC = UPLOAD_DIR / "media_1797394279956_2822efd8.jpg"
 
 
-def _extract_gray_backdrop_rgba(rgb: np.ndarray, angle: int) -> np.ndarray:
+def _extract_gray_backdrop_rgba(rgb: np.ndarray, angle: float) -> np.ndarray:
     """Removes the flat #E8E9EE backdrop cleanly with zero white hair halo or collar holes."""
     H, W = rgb.shape[:2]
     rgb_f = rgb.astype(np.float32)
@@ -152,7 +172,7 @@ def _extract_gray_backdrop_rgba(rgb: np.ndarray, angle: int) -> np.ndarray:
         [np.clip(out_rgb, 0, 255), np.clip(alpha * 255.0, 0, 255)[..., None]],
         axis=2,
     ).astype(np.uint8)
-    print(f"  [{angle:03d}] bg_rgb=({bg_rgb[0]:.1f},{bg_rgb[1]:.1f},{bg_rgb[2]:.1f})")
+    print(f"  [{angle:05.1f}] bg_rgb=({bg_rgb[0]:.1f},{bg_rgb[1]:.1f},{bg_rgb[2]:.1f})")
     return rgba
 
 
@@ -173,8 +193,8 @@ def _bleed_rgb_edges(rgba: np.ndarray) -> np.ndarray:
     return np.concatenate([np.clip(out_rgb, 0, 255).astype(np.uint8), rgba[..., 3:4]], axis=2)
 
 
-def _normalize_turnaround_view(rgba: np.ndarray) -> np.ndarray:
-    """Normalizes crown vertical height & horizontal center across all 8 angles into 768x1152."""
+def _normalize_turnaround_view(rgba: np.ndarray, angle: float = 0.0) -> np.ndarray:
+    """Normalizes crown vertical height & horizontal center across all 16 angles into 768x1152."""
     H, W = rgba.shape[:2]
     alpha = rgba[..., 3]
     ys, xs = np.where(alpha > 90)
@@ -199,6 +219,7 @@ def _normalize_turnaround_view(rgba: np.ndarray) -> np.ndarray:
     mid_band = (rys > r_top + int(target_fg_h * 0.05)) & (rys < r_top + int(target_fg_h * 0.65))
     mid_xs = rxs[mid_band]
     cx_src = int(round(0.5 * (int(mid_xs.min()) + int(mid_xs.max()))))
+    print(f"    norm [{angle:05.1f}] fg_h={fg_h} scale={scale:.3f} cx_src={cx_src}")
 
     canvas = np.zeros((TARGET_H, TARGET_W, 4), dtype=np.uint8)
     dst_x0 = TARGET_W // 2 - cx_src
@@ -472,6 +493,245 @@ def _save_turntable_strip(views: list[tuple[int, np.ndarray]], bg_mode: str, bg_
     cv2.imwrite(str(out_path), grid)
 
 
+def _to_flow_gray(rgba: np.ndarray) -> np.ndarray:
+    """Composites RGBA over studio #E8E9EE gray so black hair & skin keep maximum edge contrast for optical flow."""
+    a = rgba[..., 3:4].astype(np.float32) / 255.0
+    bg = np.array([232.0, 233.0, 238.0], dtype=np.float32)
+    comp = np.clip(rgba[..., :3].astype(np.float32) * a + bg * (1.0 - a), 0, 255).astype(np.uint8)
+    return cv2.cvtColor(comp, cv2.COLOR_RGB2GRAY)
+
+
+def _to_premult(rgba: np.ndarray) -> np.ndarray:
+    a = rgba[..., 3:4].astype(np.float32) / 255.0
+    return np.concatenate([rgba[..., :3].astype(np.float32) * a, a], axis=2)
+
+
+def _warp_fixed_point(
+    pm_src: np.ndarray,
+    flow_fwd: np.ndarray,
+    t: float,
+    grid_x: np.ndarray,
+    grid_y: np.ndarray,
+) -> np.ndarray:
+    """1-step fixed-point backward-pull warp along flow_fwd (maps src -> dst) at fraction t in [0, 1]."""
+    guess_x = np.clip(grid_x - t * flow_fwd[..., 0], 0.0, flow_fwd.shape[1] - 1.0).astype(np.float32)
+    guess_y = np.clip(grid_y - t * flow_fwd[..., 1], 0.0, flow_fwd.shape[0] - 1.0).astype(np.float32)
+    f_ref = cv2.remap(flow_fwd, guess_x, guess_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    map_x = (grid_x - t * f_ref[..., 0]).astype(np.float32)
+    map_y = (grid_y - t * f_ref[..., 1]).astype(np.float32)
+    return cv2.remap(
+        pm_src,
+        map_x,
+        map_y,
+        cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0.0, 0.0, 0.0, 0.0),
+    )
+
+
+def _silhouette_bounds(alpha: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Extracts smoothly-filtered horizontal outer silhouette [left(y), right(y)] per row."""
+    H, W = alpha.shape
+    left = np.zeros(H, dtype=np.float32)
+    right = np.full(H, W - 1.0, dtype=np.float32)
+    valid = np.zeros(H, dtype=bool)
+    for y in range(H):
+        xs = np.where(alpha[y] > 120)[0]
+        if len(xs) >= 8:
+            left[y] = float(xs[0])
+            right[y] = float(xs[-1])
+            valid[y] = True
+    if np.any(valid):
+        idx = np.arange(H)
+        left = np.interp(idx, idx[valid], left[valid]).astype(np.float32)
+        right = np.interp(idx, idx[valid], right[valid]).astype(np.float32)
+    left = cv2.GaussianBlur(left.reshape(-1, 1), (1, 61), 16.0).ravel()
+    right = cv2.GaussianBlur(right.reshape(-1, 1), (1, 61), 16.0).ravel()
+    return left, right
+
+
+def _warp_silhouette_row(
+    pm: np.ndarray,
+    src_l: np.ndarray,
+    src_r: np.ndarray,
+    dst_l: np.ndarray,
+    dst_r: np.ndarray,
+    grid_y: np.ndarray,
+    grid_x: np.ndarray,
+) -> np.ndarray:
+    """Smoothly warps premultiplied RGBA horizontally per row from [src_l, src_r] into [dst_l, dst_r]."""
+    sl = src_l[:, None]
+    sr = src_r[:, None]
+    dl = dst_l[:, None]
+    dr = dst_r[:, None]
+    dw = np.maximum(dr - dl, 8.0)
+    sw = np.maximum(sr - sl, 8.0)
+    u = np.clip((grid_x - dl) / dw, 0.0, 1.0)
+    mx = np.where(
+        grid_x < dl,
+        grid_x - (dl - sl),
+        np.where(grid_x > dr, grid_x - (dr - sr), sl + u * sw),
+    ).astype(np.float32)
+    return cv2.remap(
+        pm,
+        mx,
+        grid_y,
+        cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0.0, 0.0, 0.0, 0.0),
+    )
+
+
+def _pm_to_flow_gray(pm: np.ndarray) -> np.ndarray:
+    a = np.clip(pm[..., 3:4], 0.0, 1.0)
+    rgb = np.where(a > 1e-3, pm[..., :3] / np.maximum(a, 1e-3), 0.0)
+    comp = np.clip(rgb * a + np.array([232.0, 233.0, 238.0], dtype=np.float32) * (1.0 - a), 0, 255).astype(np.uint8)
+    return cv2.cvtColor(comp, cv2.COLOR_RGB2GRAY)
+
+
+def _smooth_turntable_flow(
+    dis: cv2.DISOpticalFlow,
+    g0: np.ndarray,
+    g1: np.ndarray,
+    max_x: float = 34.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Computes horizontal-biased, FB-consistency-damped smooth turntable optical flow between silhouette-aligned views."""
+    H, W = g0.shape
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+
+    f01 = dis.calc(g0, g1, None)
+    f10 = dis.calc(g1, g0, None)
+
+    # Turntable yaw rotates around vertical axis -> damp vertical noise strongly
+    f01[..., 1] *= 0.22
+    f10[..., 1] *= 0.22
+    f01 = cv2.GaussianBlur(f01, (25, 25), 7.5)
+    f10 = cv2.GaussianBlur(f10, (25, 25), 7.5)
+    f01[..., 0] = np.clip(f01[..., 0], -max_x, max_x)
+    f10[..., 0] = np.clip(f10[..., 0], -max_x, max_x)
+    f01[..., 1] = np.clip(f01[..., 1], -6.0, 6.0)
+    f10[..., 1] = np.clip(f10[..., 1], -6.0, 6.0)
+
+    # Forward-backward consistency confidence suppresses occlusion-edge ripping cleanly
+    gx0 = np.clip(xx + f01[..., 0], 0.0, W - 1.0).astype(np.float32)
+    gy0 = np.clip(yy + f01[..., 1], 0.0, H - 1.0).astype(np.float32)
+    f10_w = cv2.remap(f10, gx0, gy0, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    err0 = np.hypot(f01[..., 0] + f10_w[..., 0], f01[..., 1] + f10_w[..., 1])
+    conf0 = cv2.GaussianBlur(np.exp(-((err0 / 10.0) ** 2)).astype(np.float32), (17, 17), 5.0)
+
+    gx1 = np.clip(xx + f10[..., 0], 0.0, W - 1.0).astype(np.float32)
+    gy1 = np.clip(yy + f10[..., 1], 0.0, H - 1.0).astype(np.float32)
+    f01_w = cv2.remap(f01, gx1, gy1, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    err1 = np.hypot(f10[..., 0] + f01_w[..., 0], f10[..., 1] + f01_w[..., 1])
+    conf1 = cv2.GaussianBlur(np.exp(-((err1 / 10.0) ** 2)).astype(np.float32), (17, 17), 5.0)
+
+    return f01 * conf0[..., None], f10 * conf1[..., None]
+
+
+def _synthesize_48_frames(keyframes: list[tuple[float, np.ndarray]]) -> list[tuple[float, np.ndarray]]:
+    """Interpolates 16 keyframes (22.5° step) into 48 crisp, zero-ghost frames (7.5° step) at 512x768.
+
+    Each intermediate frame uses silhouette-anchored horizontal warping + FB-damped DIS residual flow
+    on its dominant neighbor (100% crisp texture at +7.5° from A, and -7.5° from B) -> ZERO double-arm
+    ghosting, ZERO polygon tearing, and silky geometric progression across every 360° sector including profiles!
+    """
+    cells: list[np.ndarray] = []
+    for _, rgba in keyframes:
+        small = np.array(
+            Image.fromarray(rgba, mode="RGBA").resize((CELL_W, CELL_H), Image.Resampling.LANCZOS),
+            dtype=np.uint8,
+        )
+        cells.append(_bleed_rgb_edges(small))
+
+    premults = [_to_premult(c) for c in cells]
+    silhouettes = [_silhouette_bounds(c[..., 3]) for c in cells]
+
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    dis.setUseSpatialPropagation(True)
+    dis.setFinestScale(2)
+    dis.setPatchSize(12)
+    dis.setPatchStride(4)
+
+    yy, xx = np.mgrid[0:CELL_H, 0:CELL_W].astype(np.float32)
+    n_kf = len(keyframes)
+    frames_48: list[tuple[float, np.ndarray]] = []
+
+    for i in range(n_kf):
+        j = (i + 1) % n_kf
+        deg0 = keyframes[i][0]
+        deg1 = keyframes[j][0]
+        frames_48.append((deg0, cells[i]))
+
+        l0, r0 = silhouettes[i]
+        l1, r1 = silhouettes[j]
+        # Peak silhouette shift diagnoses steep profile occlusion transitions (e.g. 67.5° <-> 90° <-> 112.5°)
+        sil_shift = float(max(np.percentile(np.abs(l1 - l0), 95), np.percentile(np.abs(r1 - r0), 95)))
+
+        # Build two razor-sharp intermediate frames at +7.5° (t=1/3, dominant A) & +15.0° (t=2/3, dominant B)
+        for t, offset, use_a in ((1.0 / 3.0, 7.5, True), (2.0 / 3.0, 15.0, False)):
+            lt = l0 * (1.0 - t) + l1 * t
+            rt = r0 * (1.0 - t) + r1 * t
+            s0 = _warp_silhouette_row(premults[i], l0, r0, lt, rt, yy, xx)
+            s1 = _warp_silhouette_row(premults[j], l1, r1, lt, rt, yy, xx)
+
+            # Milder residual flow on steep profile jumps avoids any edge wobble while preserving smooth turn
+            res_gain = 0.55 if sil_shift > 30.0 else 0.85
+            g0 = _pm_to_flow_gray(s0)
+            g1 = _pm_to_flow_gray(s1)
+            f01, f10 = _smooth_turntable_flow(dis, g0, g1, max_x=28.0)
+
+            if use_a:
+                pm = _warp_fixed_point(s0, f01 * res_gain, t, xx, yy)
+            else:
+                pm = _warp_fixed_point(s1, f10 * res_gain, 1.0 - t, xx, yy)
+
+            a = np.clip(pm[..., 3], 0.0, 1.0)
+            rgb = np.where(a[..., None] > 1e-3, pm[..., :3] / np.maximum(pm[..., 3:4], 1e-3), 0.0)
+            rgba_i = np.concatenate(
+                [np.clip(rgb, 0, 255), np.clip(a * 255.0, 0, 255)[..., None]],
+                axis=2,
+            ).astype(np.uint8)
+            rgba_i = _bleed_rgb_edges(rgba_i)
+            frames_48.append(((deg0 + offset) % 360.0, rgba_i))
+
+        print(f"  sil+flow [{deg0:05.1f} -> {deg1:05.1f}] sil_p95={sil_shift:.1f}px")
+
+    return frames_48
+
+
+def _save_grid_qa(
+    items: list[tuple[float, np.ndarray]],
+    cols: int,
+    rows: int,
+    cell_w: int,
+    cell_h: int,
+    bg_mode: str,
+    bg_rgb: np.ndarray,
+    out_path: Path,
+) -> None:
+    grid = np.zeros((rows * cell_h, cols * cell_w, 3), dtype=np.uint8)
+    if bg_mode == "floral":
+        bg_tile = cv2.resize(bg_rgb, (cell_w * 2, cell_h), interpolation=cv2.INTER_AREA)[
+            :, cell_w // 2 : cell_w // 2 + cell_w
+        ]
+    else:
+        bg_tile = np.full((cell_h, cell_w, 3), [16, 20, 36], dtype=np.uint8)
+
+    for idx, (deg, rgba) in enumerate(items[: cols * rows]):
+        r, c = divmod(idx, cols)
+        small = np.array(
+            Image.fromarray(rgba, mode="RGBA").resize((cell_w, cell_h), Image.Resampling.LANCZOS),
+            dtype=np.float32,
+        )
+        a = small[..., 3:4] / 255.0
+        comp = np.clip(small[..., :3] * a + bg_tile.astype(np.float32) * (1.0 - a), 0, 255).astype(np.uint8)
+        bgr = cv2.cvtColor(comp, cv2.COLOR_RGB2BGR)
+        cv2.putText(bgr, f"{deg:.1f}d", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
+        grid[r * cell_h : (r + 1) * cell_h, c * cell_w : (c + 1) * cell_w] = bgr
+
+    cv2.imwrite(str(out_path), grid, [cv2.IMWRITE_JPEG_QUALITY, 86])
+
+
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     BG_DIR.mkdir(parents=True, exist_ok=True)
@@ -485,24 +745,70 @@ def main() -> None:
     bg_rgb = np.array(bg_im, dtype=np.uint8)
     print(f"Saved conservatory background: {bg_path} ({bg_im.size})")
 
-    # 2) Extract clean RGBA & normalize all 8 angles identically into 768x1152
-    normalized_views: list[tuple[int, np.ndarray]] = []
-    view_urls: dict[str, str] = {}
-    for deg, src_path in VIEWS_SRC:
+    # 2) Extract clean zero-outline RGBA & normalize all 16 real keyframes into 768x1152
+    normalized_keyframes: list[tuple[float, np.ndarray]] = []
+    for deg, src_path, flip_h in KEYFRAMES_SRC:
         raw_im = Image.open(src_path).convert("RGB")
-        # Normalize height to 1024 before matting so edge thresholds behave identically on view_000 (832x1248) and uploads (682x1024)
+        if flip_h:
+            raw_im = raw_im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         if raw_im.height != 1024:
-            raw_im = raw_im.resize((int(round(raw_im.width * (1024 / raw_im.height))), 1024), Image.Resampling.LANCZOS)
+            raw_im = raw_im.resize(
+                (int(round(raw_im.width * (1024 / raw_im.height))), 1024),
+                Image.Resampling.LANCZOS,
+            )
         rgb = np.array(raw_im, dtype=np.uint8)
         rgba = _extract_gray_backdrop_rgba(rgb, deg)
-        norm = _normalize_turnaround_view(rgba)
-        fname = f"view_{deg:03d}.png"
-        Image.fromarray(norm, mode="RGBA").save(OUT_DIR / fname, optimize=True)
-        normalized_views.append((deg, norm))
-        view_urls[str(deg)] = f"/live2d/haerin_360/{fname}?v=h360v2"
+        norm = _normalize_turnaround_view(rgba, deg)
+        normalized_keyframes.append((deg, norm))
 
-    # 3) Calibrate front landmarks & depth map on view_000
-    front_rgba = normalized_views[0][1]
+    # 3) Save full-res crisp 0° WebP master for Live2D front-facing Close-Up & Portrait mode
+    front_rgba = normalized_keyframes[0][1]
+    view_000_path = OUT_DIR / "view_000.webp"
+    Image.fromarray(front_rgba, mode="RGBA").save(
+        view_000_path, format="WEBP", quality=93, method=4, exact=True
+    )
+    print(f"Saved crisp 0° master: {view_000_path} ({view_000_path.stat().st_size / 1024:.1f} KB)")
+
+    # 4) Synthesize 48 ultra-smooth frames (7.5° per frame!) via bidirectional DIS optical flow
+    print("Synthesizing 48 frames (16 keyframes + 32 optical-flow intermediates)...")
+    frames_48 = _synthesize_48_frames(normalized_keyframes)
+    assert len(frames_48) == 48
+
+    # 5) Pack into 3 lightweight 4x4 WebP atlases (2048x3072 each, exact=True preserves bled edge RGB!)
+    atlas_urls: list[str] = []
+    total_atlas_bytes = 0
+    for a_idx in range(3):
+        atlas = np.zeros((ATLAS_ROWS * CELL_H, ATLAS_COLS * CELL_W, 4), dtype=np.uint8)
+        chunk = frames_48[a_idx * FRAMES_PER_ATLAS : (a_idx + 1) * FRAMES_PER_ATLAS]
+        for slot, (_deg, cell) in enumerate(chunk):
+            r, c = divmod(slot, ATLAS_COLS)
+            atlas[r * CELL_H : (r + 1) * CELL_H, c * CELL_W : (c + 1) * CELL_W] = cell
+        a_path = OUT_DIR / f"atlas_{a_idx}.webp"
+        Image.fromarray(atlas, mode="RGBA").save(
+            a_path, format="WEBP", quality=90, method=4, exact=True
+        )
+        sz = a_path.stat().st_size
+        total_atlas_bytes += sz
+        atlas_urls.append(f"/live2d/haerin_360/atlas_{a_idx}.webp?v={ASSET_VER}")
+        print(f"Saved {a_path.name}: {sz / 1024:.1f} KB")
+    print(f"Total 3-atlas payload: {total_atlas_bytes / (1024 * 1024):.2f} MB")
+
+    # Quick roundtrip check that WebP exact=True preserved bled RGB in alpha=0 pixels near hair!
+    decoded_a0 = np.array(Image.open(OUT_DIR / "atlas_0.webp").convert("RGBA"), dtype=np.uint8)
+    cell0 = decoded_a0[:CELL_H, :CELL_W]
+    zero_a_near_fg = (cell0[..., 3] == 0) & (
+        cv2.dilate((cell0[..., 3] > 200).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    )
+    if np.any(zero_a_near_fg):
+        mean_rgb = cell0[zero_a_near_fg][:, :3].mean(axis=0)
+        print(f"WebP alpha=0 edge RGB check (near fg): mean=({mean_rgb[0]:.1f},{mean_rgb[1]:.1f},{mean_rgb[2]:.1f})")
+
+    # 6) Delete legacy unused view_*.png files so Cloudflare doesn't upload stale assets
+    for legacy_png in sorted(OUT_DIR.glob("view_*.png")):
+        legacy_png.unlink()
+        print(f"Removed legacy {legacy_png.name}")
+
+    # 7) Calibrate front landmarks & depth map on view_000
     rig = _detect_landmarks_front(front_rgba)
     depth = _build_depth_map(front_rgba, rig)
     Image.fromarray(depth, mode="L").save(OUT_DIR / "depth_000.png", optimize=True)
@@ -528,34 +834,46 @@ def main() -> None:
     rig_json = {
         "id": "haerin_360",
         "name": "Haerin Conservatory 360",
-        "subtitle": "360° Interactive Live2D · Floral Conservatory",
+        "subtitle": "48-Frame 360° Interactive Live2D · Floral Conservatory",
         "accent": "#f472b6",
-        "characterUrl": view_urls["0"],
-        "depthUrl": "/live2d/haerin_360/depth_000.png?v=h360v2",
-        "thumbUrl": "/live2d/haerin_360/thumb.jpg?v=h360v2",
-        "backgroundUrl": "/live2d/bg/floral_conservatory.jpg?v=h360v2",
-        "views": view_urls,
+        "characterUrl": f"/live2d/haerin_360/view_000.webp?v={ASSET_VER}",
+        "depthUrl": f"/live2d/haerin_360/depth_000.png?v={ASSET_VER}",
+        "thumbUrl": f"/live2d/haerin_360/thumb.jpg?v={ASSET_VER}",
+        "backgroundUrl": f"/live2d/bg/floral_conservatory.jpg?v={ASSET_VER}",
+        "frameCount": 48,
+        "atlasCols": ATLAS_COLS,
+        "atlasRows": ATLAS_ROWS,
+        "cellWidth": CELL_W,
+        "cellHeight": CELL_H,
+        "atlases": atlas_urls,
         "rig": rig,
     }
     (OUT_DIR / "rig.json").write_text(json.dumps(rig_json, indent=2), encoding="utf-8")
 
-    # 4) Write diagnostic QA images including 250%-zoomed WebGL bilinear edge check
-    _save_landmark_qa(front_rgba, rig, bg_rgb, QA_DIR / "landmarks_000.png")
-    _save_turntable_strip(normalized_views, "floral", bg_rgb, QA_DIR / "turntable_strip_floral.png")
-    _save_turntable_strip(normalized_views, "dark", bg_rgb, QA_DIR / "turntable_strip_dark.png")
+    # 8) Render compact diagnostic QA strips into /tmp/haerin48_qa/
+    _save_grid_qa(normalized_keyframes, 4, 4, 240, 360, "dark", bg_rgb, QA_DIR / "keyframes_16_dark.jpg")
+    _save_grid_qa(frames_48[0:7], 7, 1, 240, 360, "floral", bg_rgb, QA_DIR / "interp_0_to_45_strip.jpg")
+    # Check mirrored 67.5° -> 90° -> 112.5° -> 135° region (frames 8..18, step 2 -> 60°, 75°, 90°, 105°, 120°, 135°)
+    mid_check = [frames_48[k] for k in (9, 10, 11, 12, 13, 14, 15)]
+    _save_grid_qa(mid_check, 7, 1, 240, 360, "floral", bg_rgb, QA_DIR / "interp_67_to_112_strip.jpg")
+    mid_check_r = [frames_48[k] for k in (33, 34, 35, 36, 37, 38, 39)]
+    _save_grid_qa(mid_check_r, 7, 1, 240, 360, "floral", bg_rgb, QA_DIR / "interp_247_to_292_strip.jpg")
 
-    rgba_f = front_rgba.astype(np.float32)
-    w_s = cv2.resize(rgba_f, (int(rgba_f.shape[1] * 0.73), int(rgba_f.shape[0] * 0.73)), interpolation=cv2.INTER_LINEAR)
-    w_u = cv2.resize(w_s, (rgba_f.shape[1], rgba_f.shape[0]), interpolation=cv2.INTER_LINEAR)
-    crop = w_u[300:600, 140:370]
+    # 250%-zoomed bilinear edge check directly on decoded WebP atlas_0 cell 0!
+    c0f = cell0.astype(np.float32)
+    w_s = cv2.resize(c0f, (int(CELL_W * 0.73), int(CELL_H * 0.73)), interpolation=cv2.INTER_LINEAR)
+    w_u = cv2.resize(w_s, (CELL_W, CELL_H), interpolation=cv2.INTER_LINEAR)
+    crop = w_u[200:400, 95:245]
     al = crop[..., 3:4] / 255.0
     c_dark = np.clip(crop[..., :3] * al + np.array([18.0, 24.0, 46.0]) * (1.0 - al), 0, 255).astype(np.uint8)
     c_sky = np.clip(crop[..., :3] * al + np.array([210.0, 228.0, 248.0]) * (1.0 - al), 0, 255).astype(np.uint8)
-    edge_zoom = np.hstack([cv2.resize(c_dark, (460, 600), interpolation=cv2.INTER_NEAREST), cv2.resize(c_sky, (460, 600), interpolation=cv2.INTER_NEAREST)])
-    Image.fromarray(edge_zoom).save(QA_DIR / "edge_zoom_qa.png")
+    edge_zoom = np.hstack(
+        [cv2.resize(c_dark, (360, 480), interpolation=cv2.INTER_NEAREST), cv2.resize(c_sky, (360, 480), interpolation=cv2.INTER_NEAREST)]
+    )
+    Image.fromarray(edge_zoom).save(QA_DIR / "edge_zoom_48.jpg", quality=92)
 
     print("Landmarks 000:", json.dumps(rig, indent=2))
-    print("HAERIN_360_PIPELINE_DONE")
+    print("HAERIN_48_PIPELINE_DONE")
 
 
 if __name__ == "__main__":

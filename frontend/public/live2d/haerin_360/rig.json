@@ -1,22 +1,22 @@
 {
   "id": "haerin_360",
   "name": "Haerin Conservatory 360",
-  "subtitle": "360\u00b0 Interactive Live2D \u00b7 Floral Conservatory",
+  "subtitle": "48-Frame 360\u00b0 Interactive Live2D \u00b7 Floral Conservatory",
   "accent": "#f472b6",
-  "characterUrl": "/live2d/haerin_360/view_000.png?v=h360v2",
-  "depthUrl": "/live2d/haerin_360/depth_000.png?v=h360v2",
-  "thumbUrl": "/live2d/haerin_360/thumb.jpg?v=h360v2",
-  "backgroundUrl": "/live2d/bg/floral_conservatory.jpg?v=h360v2",
-  "views": {
-    "0": "/live2d/haerin_360/view_000.png?v=h360v2",
-    "45": "/live2d/haerin_360/view_045.png?v=h360v2",
-    "90": "/live2d/haerin_360/view_090.png?v=h360v2",
-    "135": "/live2d/haerin_360/view_135.png?v=h360v2",
-    "180": "/live2d/haerin_360/view_180.png?v=h360v2",
-    "225": "/live2d/haerin_360/view_225.png?v=h360v2",
-    "270": "/live2d/haerin_360/view_270.png?v=h360v2",
-    "315": "/live2d/haerin_360/view_315.png?v=h360v2"
-  },
+  "characterUrl": "/live2d/haerin_360/view_000.webp?v=h48",
+  "depthUrl": "/live2d/haerin_360/depth_000.png?v=h48",
+  "thumbUrl": "/live2d/haerin_360/thumb.jpg?v=h48",
+  "backgroundUrl": "/live2d/bg/floral_conservatory.jpg?v=h48",
+  "frameCount": 48,
+  "atlasCols": 4,
+  "atlasRows": 4,
+  "cellWidth": 512,
+  "cellHeight": 768,
+  "atlases": [
+    "/live2d/haerin_360/atlas_0.webp?v=h48",
+    "/live2d/haerin_360/atlas_1.webp?v=h48",
+    "/live2d/haerin_360/atlas_2.webp?v=h48"
+  ],
   "rig": {
     "width": 768,
     "height": 1152,
