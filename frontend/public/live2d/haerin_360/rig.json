@@ -1,32 +1,36 @@
 {
   "id": "haerin_360",
   "name": "Haerin Conservatory 360",
-  "subtitle": "48-Frame 360\u00b0 Interactive Live2D \u00b7 Floral Conservatory",
+  "subtitle": "Smooth 360\u00b0 Turntable \u00b7 Floral Conservatory",
   "accent": "#f472b6",
-  "characterUrl": "/live2d/haerin_360/view_000.webp?v=h48",
-  "depthUrl": "/live2d/haerin_360/depth_000.png?v=h48",
-  "thumbUrl": "/live2d/haerin_360/thumb.jpg?v=h48",
-  "backgroundUrl": "/live2d/bg/floral_conservatory.jpg?v=h48",
-  "frameCount": 48,
+  "characterUrl": "/live2d/haerin_360/view_000.webp?v=hsym1",
+  "depthUrl": "/live2d/haerin_360/depth_000.png?v=hsym1",
+  "thumbUrl": "/live2d/haerin_360/thumb.jpg?v=hsym1",
+  "backgroundUrl": "/live2d/bg/floral_conservatory.jpg?v=hsym1",
+  "mode": "sym_morph",
+  "keyframeCount": 16,
   "atlasCols": 4,
   "atlasRows": 4,
-  "cellWidth": 512,
-  "cellHeight": 768,
-  "atlases": [
-    "/live2d/haerin_360/atlas_0.webp?v=h48",
-    "/live2d/haerin_360/atlas_1.webp?v=h48",
-    "/live2d/haerin_360/atlas_2.webp?v=h48"
-  ],
+  "cellWidth": 640,
+  "cellHeight": 960,
+  "kfAtlasUrl": "/live2d/haerin_360/atlas_kf.webp?v=hsym1",
+  "fieldUrl": "/live2d/haerin_360/morph_field.png?v=hsym1",
+  "fieldWidth": 160,
+  "fieldHeight": 240,
+  "fieldRangeX": 0.2,
+  "fieldRangeY": 0.033333,
+  "dissolveSoft": 0.15,
+  "dissolveSharp": 0.025,
   "rig": {
     "width": 768,
     "height": 1152,
     "aspect": 0.66667,
     "fullBody": true,
-    "faceCx": 0.4987,
+    "faceCx": 0.5,
     "faceW": 0.17578,
     "headTopV": 0.05642,
     "eyeL": {
-      "u": 0.45573,
+      "u": 0.45703,
       "v": 0.19271,
       "rx": 0.02496,
       "ry": 0.00879
@@ -38,7 +42,7 @@
       "ry": 0.00879
     },
     "mouth": {
-      "u": 0.4987,
+      "u": 0.5,
       "v": 0.25434,
       "rx": 0.02197,
       "ry": 0.00656
@@ -48,13 +52,13 @@
     "shoulderV": 0.34635,
     "skinRGB": [
       0.898,
-      0.7431,
+      0.7451,
       0.7098
     ],
     "lipRGB": [
       0.7569,
       0.3882,
-      0.3686
+      0.3725
     ]
   }
 }
