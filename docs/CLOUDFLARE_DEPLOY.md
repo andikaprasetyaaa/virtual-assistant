@@ -22,7 +22,7 @@ make deploy-cloudflare
 
 1. **[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)** — Runs on every push and pull request to `main`:
    - **Backend**: Python 3.12, `ruff check src tests`, and async `pytest -v`.
-   - **Frontend**: Node.js 20, `npm ci`, `npm run typecheck`, and `npm run build`.
+   - **Frontend**: Node.js 24, `npm ci`, `npm run typecheck`, and `npm run build`.
 2. **[`.github/workflows/deploy-cloudflare.yml`](../.github/workflows/deploy-cloudflare.yml)** — Runs automatically after CI passes:
    - Production deploy (`wrangler deploy`) on push to `main`.
    - Preview URL upload (`wrangler versions upload --preview-alias pr-<number>`) on Pull Requests *(Note: Preview URLs are public unless Cloudflare Access is configured)*.
