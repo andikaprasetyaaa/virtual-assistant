@@ -60,7 +60,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
     >
       {/* Collapsed Mini Floating Pill (when user hides bottom bar independently) */}
       {barCollapsed && !zenMode && (
-        <div className="rin-anim-pill-pop pointer-events-auto flex items-center gap-1.5 rounded-full border border-white/12 bg-black/55 p-1.5 shadow-2xl backdrop-blur-2xl">
+        <div className="rin-anim-pill-pop pointer-events-auto flex items-center gap-1.5 rounded-full border border-white/12 bg-zinc-950/78 p-1.5 shadow-2xl backdrop-blur-md">
           <button
             type="button"
             onClick={onToggleMic}
@@ -96,7 +96,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
       {/* Full Minimalist Frosted Glass Dock (Mobile & Desktop Responsive) */}
       {!barCollapsed && (
         <div
-          className={`pointer-events-auto flex w-full max-w-2xl items-center gap-1 sm:gap-1.5 rounded-full border border-white/12 bg-black/58 p-1 sm:p-1.5 shadow-2xl backdrop-blur-2xl transition-all duration-300 ${
+          className={`pointer-events-auto flex w-full max-w-2xl items-center gap-1 sm:gap-1.5 rounded-full border border-white/12 bg-zinc-950/78 p-1 sm:p-1.5 shadow-2xl backdrop-blur-md transition-all duration-300 ${
             zenMode ? 'pointer-events-none' : ''
           }`}
         >

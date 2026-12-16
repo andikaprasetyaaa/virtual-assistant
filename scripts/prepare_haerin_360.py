@@ -108,48 +108,45 @@ def _extract_gray_backdrop_rgba(rgb: np.ndarray, angle: int) -> np.ndarray:
         if stats_tg[cid, cv2.CC_STAT_AREA] >= 12:
             bg_mask |= labels_tg == cid
 
-    # 3) Remove isolated < 64px speckles floating inside bg
+    # 3) Remove isolated < 64px speckles floating inside bg & close 1px cuff/sleeve notches
     fg_hard = (~bg_mask).astype(np.uint8)
     cc_fg, labels_fg, stats_fg, _ = cv2.connectedComponentsWithStats(fg_hard, connectivity=4)
     clean_fg = np.zeros((H, W), dtype=np.uint8)
     for cid in range(1, cc_fg):
         if stats_fg[cid, cv2.CC_STAT_AREA] >= 64:
             clean_fg[labels_fg == cid] = 1
+    clean_fg = cv2.morphologyEx(clean_fg, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
     bg_mask = clean_fg == 0
 
-    # 4) Physical luminosity-matched sub-pixel alpha matting along perimeter (eliminates 1px white hair outline!)
+    # 4) Tightened physical luminosity-matched sub-pixel alpha matting along perimeter
     dist_in = cv2.distanceTransform(clean_fg, cv2.DIST_L2, 5)
     dist_out = cv2.distanceTransform(bg_mask.astype(np.uint8), cv2.DIST_L2, 5)
 
     alpha = clean_fg.astype(np.float32)
-    # In the outermost 2.6px foreground rim: compute true foreground coverage from distance to backdrop!
-    # Exempt white ribbed sleeve cuffs (y in 0.42..0.51 and near horizontal arm band) from darkening/erosion
-    is_sleeve_cuff = (yy > int(H * 0.41)) & (yy < int(H * 0.51)) & (lum > 180.0) & (chroma <= 18.0)
-    hair_skin_rim = (dist_in <= 2.6) & (~is_sleeve_cuff) & clean_fg.astype(bool)
+    is_sleeve_cuff = (yy > int(H * 0.41)) & (yy < int(H * 0.51)) & (lum > 180.0) & (chroma <= 18.0) & (dist_in >= 1.5)
+    is_neutral_edge = (chroma <= 18.0) & (lum > 105.0)
+    hair_skin_rim = ((dist_in <= 5.5) & is_neutral_edge | (dist_in <= 2.6)) & (~is_sleeve_cuff) & clean_fg.astype(bool)
 
-    # For neutral bright pixels on the edge of black hair/knit, true opacity = (bg_lum - lum) / (bg_lum - 70)
-    lum_alpha = np.clip((bg_lum - lum - 4.0) / max(80.0, bg_lum - 68.0), 0.0, 1.0)
-    # For warm skin/tan perimeter edges, keep smooth geometric AA ramp
-    geom_alpha = np.clip((dist_in - 0.15) / 1.6, 0.0, 1.0)
-    is_neutral_edge = (chroma <= 16.0) & (lum > 125.0)
+    lum_alpha = np.clip((bg_lum - lum - 14.0) / max(80.0, bg_lum - 78.0), 0.0, 1.0)
+    geom_alpha = np.clip((dist_in - 0.35) / 1.65, 0.0, 1.0)
     rim_alpha = np.where(is_neutral_edge, np.minimum(geom_alpha, lum_alpha), geom_alpha)
 
     alpha = np.where(hair_skin_rim, np.minimum(alpha, rim_alpha), alpha)
-    alpha = cv2.GaussianBlur(alpha, (3, 3), 0.55)
-    alpha = np.where(dist_out > 1.2, 0.0, alpha)
-    alpha = np.where(dist_in > 3.2, 1.0, alpha)
+    alpha = np.clip((alpha - 0.14) / 0.80, 0.0, 1.0)
+    alpha = cv2.GaussianBlur(alpha, (3, 3), 0.48)
+    alpha = np.where(dist_out > 0.8, 0.0, alpha)
+    alpha = np.where((dist_in > 5.5) | ((~is_neutral_edge) & (dist_in > 3.0)), 1.0, alpha)
 
-    # 5) Pro VFX foreground color unmixing + dark hair edge cleanup
+    # 5) Pro VFX foreground color unmixing + dark hair cleanup
     out_rgb = rgb_f.copy()
-    boundary = (dist_in <= 3.6) & (alpha > 0.01) & (~is_sleeve_cuff)
+    boundary = ((dist_in <= 5.5) & is_neutral_edge | (dist_in <= 3.2)) & (alpha > 0.01) & (~is_sleeve_cuff)
     safe_a = np.maximum(alpha, 0.25)[..., None]
     unmixed = np.clip((out_rgb - (1.0 - alpha[..., None]) * bg_rgb[None, None, :]) / safe_a, 0.0, 255.0)
-    unmix_w = np.clip((3.6 - dist_in) / 3.2, 0.0, 1.0) * boundary.astype(np.float32)
+    unmix_w = np.clip((5.5 - dist_in) / 4.5, 0.0, 1.0) * boundary.astype(np.float32)
     out_rgb = out_rgb * (1.0 - unmix_w[..., None]) + unmixed * unmix_w[..., None]
 
-    # Clamp bright gray scatter on outermost dark-hair perimeter pixels
-    dark_hair_fringe = (dist_in <= 2.4) & (chroma <= 16.0) & (~is_sleeve_cuff) & (alpha > 0.01) & (alpha < 0.94)
-    out_rgb[dark_hair_fringe] = np.clip(out_rgb[dark_hair_fringe] * 0.65, 0.0, 255.0)
+    dark_hair_fringe = (dist_in <= 4.5) & (chroma <= 18.0) & (~is_sleeve_cuff) & (alpha > 0.01) & (alpha < 0.96)
+    out_rgb[dark_hair_fringe] = np.clip(out_rgb[dark_hair_fringe] * 0.58, 0.0, 255.0)
 
     rgba = np.concatenate(
         [np.clip(out_rgb, 0, 255), np.clip(alpha * 255.0, 0, 255)[..., None]],
@@ -157,6 +154,23 @@ def _extract_gray_backdrop_rgba(rgb: np.ndarray, angle: int) -> np.ndarray:
     ).astype(np.uint8)
     print(f"  [{angle:03d}] bg_rgb=({bg_rgb[0]:.1f},{bg_rgb[1]:.1f},{bg_rgb[2]:.1f})")
     return rgba
+
+
+def _bleed_rgb_edges(rgba: np.ndarray) -> np.ndarray:
+    """Extends core solid foreground RGB outward into all AA & alpha=0 pixels so WebGL LinearFilter never bleeds backdrop gray."""
+    rgb = rgba[..., :3].astype(np.float32)
+    a = rgba[..., 3].astype(np.float32) / 255.0
+    solid = (a > 0.90).astype(np.uint8)
+    dist_in = cv2.distanceTransform(solid, cv2.DIST_L2, 5)
+    core = (dist_in >= 3.2).astype(np.uint8)
+    cy, cx = np.where(core > 0)
+    if len(cy) == 0:
+        return rgba
+    _, labels = cv2.distanceTransformWithLabels((1 - core).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    idx = np.clip(labels - 1, 0, len(cy) - 1)
+    bled_rgb = rgb[cy[idx], cx[idx]]
+    out_rgb = np.where((dist_in < 3.2)[..., None], bled_rgb, rgb)
+    return np.concatenate([np.clip(out_rgb, 0, 255).astype(np.uint8), rgba[..., 3:4]], axis=2)
 
 
 def _normalize_turnaround_view(rgba: np.ndarray) -> np.ndarray:
@@ -203,7 +217,7 @@ def _normalize_turnaround_view(rgba: np.ndarray) -> np.ndarray:
             dst_x_clamped : dst_x_clamped + copy_w,
         ] = resized[src_y0 : src_y0 + copy_h, src_x0 : src_x0 + copy_w]
 
-    return canvas
+    return _bleed_rgb_edges(canvas)
 
 
 def _detect_landmarks_front(rgba: np.ndarray) -> dict[str, Any]:
@@ -485,7 +499,7 @@ def main() -> None:
         fname = f"view_{deg:03d}.png"
         Image.fromarray(norm, mode="RGBA").save(OUT_DIR / fname, optimize=True)
         normalized_views.append((deg, norm))
-        view_urls[str(deg)] = f"/live2d/haerin_360/{fname}?v=h360"
+        view_urls[str(deg)] = f"/live2d/haerin_360/{fname}?v=h360v2"
 
     # 3) Calibrate front landmarks & depth map on view_000
     front_rgba = normalized_views[0][1]
@@ -517,18 +531,28 @@ def main() -> None:
         "subtitle": "360° Interactive Live2D · Floral Conservatory",
         "accent": "#f472b6",
         "characterUrl": view_urls["0"],
-        "depthUrl": "/live2d/haerin_360/depth_000.png?v=h360",
-        "thumbUrl": "/live2d/haerin_360/thumb.jpg?v=h360",
-        "backgroundUrl": "/live2d/bg/floral_conservatory.jpg?v=h360",
+        "depthUrl": "/live2d/haerin_360/depth_000.png?v=h360v2",
+        "thumbUrl": "/live2d/haerin_360/thumb.jpg?v=h360v2",
+        "backgroundUrl": "/live2d/bg/floral_conservatory.jpg?v=h360v2",
         "views": view_urls,
         "rig": rig,
     }
     (OUT_DIR / "rig.json").write_text(json.dumps(rig_json, indent=2), encoding="utf-8")
 
-    # 4) Write diagnostic QA images
+    # 4) Write diagnostic QA images including 250%-zoomed WebGL bilinear edge check
     _save_landmark_qa(front_rgba, rig, bg_rgb, QA_DIR / "landmarks_000.png")
     _save_turntable_strip(normalized_views, "floral", bg_rgb, QA_DIR / "turntable_strip_floral.png")
     _save_turntable_strip(normalized_views, "dark", bg_rgb, QA_DIR / "turntable_strip_dark.png")
+
+    rgba_f = front_rgba.astype(np.float32)
+    w_s = cv2.resize(rgba_f, (int(rgba_f.shape[1] * 0.73), int(rgba_f.shape[0] * 0.73)), interpolation=cv2.INTER_LINEAR)
+    w_u = cv2.resize(w_s, (rgba_f.shape[1], rgba_f.shape[0]), interpolation=cv2.INTER_LINEAR)
+    crop = w_u[300:600, 140:370]
+    al = crop[..., 3:4] / 255.0
+    c_dark = np.clip(crop[..., :3] * al + np.array([18.0, 24.0, 46.0]) * (1.0 - al), 0, 255).astype(np.uint8)
+    c_sky = np.clip(crop[..., :3] * al + np.array([210.0, 228.0, 248.0]) * (1.0 - al), 0, 255).astype(np.uint8)
+    edge_zoom = np.hstack([cv2.resize(c_dark, (460, 600), interpolation=cv2.INTER_NEAREST), cv2.resize(c_sky, (460, 600), interpolation=cv2.INTER_NEAREST)])
+    Image.fromarray(edge_zoom).save(QA_DIR / "edge_zoom_qa.png")
 
     print("Landmarks 000:", json.dumps(rig, indent=2))
     print("HAERIN_360_PIPELINE_DONE")

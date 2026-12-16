@@ -44,8 +44,8 @@ export const HAERIN_STYLES: HaerinStyleMeta[] = [
     id: 'haerin_360',
     name: 'Haerin Conservatory 360',
     subtitle: '360° Interactive Live2D · Floral Conservatory · GLB Drop-In Ready',
-    rigUrl: '/live2d/haerin_360/rig.json?v=h360',
-    thumbUrl: '/live2d/haerin_360/thumb.jpg?v=h360',
+    rigUrl: '/live2d/haerin_360/rig.json?v=h360v2',
+    thumbUrl: '/live2d/haerin_360/thumb.jpg?v=h360v2',
     accent: '#f472b6',
   },
 ];
@@ -676,19 +676,14 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
       outAlpha = texA.a;
     }
 
-    // 5) Real-Time Conservatory Ambient Harmony + 3-Point Key & Rim Lighting!
+    // 5) Real-Time Conservatory Ambient Harmony + Soft Volumetric Depth Sheen (ZERO outline!)
     col *= uAmbientTint;
     vec2 keyDelta = (pImg - vec2(0.5, 0.24)) * vec2(1.15, 0.90);
     float keySpot = exp(-dot(keyDelta, keyDelta) * 2.2);
     col = mix(col, col * (1.0 + uLightKeyStrength * 0.85) + uLightKeyColor * (uLightKeyStrength * 0.36), 0.40 + 0.60 * keySpot);
 
-    vec2 rimUv = vec2(vUv.x, vUv.y);
-    float aL = mix(texture2D(uCharMap, rimUv + vec2(-uTexelSize.x * 3.8, 0.0)).a, texture2D(uCharMapB, rimUv + vec2(-uTexelSize.x * 3.8, 0.0)).a, uViewBlend);
-    float aR = mix(texture2D(uCharMap, rimUv + vec2( uTexelSize.x * 3.8, 0.0)).a, texture2D(uCharMapB, rimUv + vec2( uTexelSize.x * 3.8, 0.0)).a, uViewBlend);
-    float aT = mix(texture2D(uCharMap, rimUv + vec2(0.0,  uTexelSize.y * 4.0)).a, texture2D(uCharMapB, rimUv + vec2(0.0,  uTexelSize.y * 4.0)).a, uViewBlend);
-    float edgeFactor = clamp(1.0 - min(min(aL, aR), aT), 0.0, 1.0);
-    float topBias = mix(1.0, 0.50, smoothstep(0.16, 0.85, pImg.y));
-    col += uRimColor * edgeFactor * uRimStrength * topBias;
+    float sheen = smoothstep(0.45, 0.95, vDepth) * (1.0 - smoothstep(0.06, 0.55, pImg.y));
+    col += uRimColor * sheen * uRimStrength * 0.22;
 
     gl_FragColor = vec4(min(col, vec3(1.0)), outAlpha);
   }
@@ -747,9 +742,9 @@ export class HaerinCustom3DEngine {
   };
   private bgTex: THREE.Texture | null = null;
   private readonly petalPoints: THREE.Points;
-  private readonly petalMat: THREE.PointsMaterial;
+  private readonly petalMat: THREE.ShaderMaterial;
   private readonly fireflyPoints: THREE.Points;
-  private readonly fireflyMat: THREE.PointsMaterial;
+  private readonly fireflyMat: THREE.ShaderMaterial;
   private readonly burstGroup = new THREE.Group();
   private readonly bursts: BurstParticle[] = [];
   private readonly heartTex: THREE.CanvasTexture;
@@ -871,6 +866,10 @@ export class HaerinCustom3DEngine {
   private readonly curRim = new THREE.Color(CONSERVATORY_LIGHTS.morning.rimColor);
   private readonly curPetalColor = new THREE.Color(CONSERVATORY_LIGHTS.morning.petalColor);
   private readonly curFireflyColor = new THREE.Color(CONSERVATORY_LIGHTS.morning.fireflyColor);
+  private readonly tmpColor = new THREE.Color();
+  private readonly tmpRimTarget = new THREE.Color();
+  private readonly tmpMoodRim = new THREE.Color();
+  private smoothDt = 1 / 60;
   private curBgExposure = CONSERVATORY_LIGHTS.morning.bgExposure;
   private curBeamStrength = CONSERVATORY_LIGHTS.morning.beamStrength;
   private curVignette = CONSERVATORY_LIGHTS.morning.vignetteStrength;
@@ -940,7 +939,7 @@ export class HaerinCustom3DEngine {
       alpha: false,
       powerPreference: 'high-performance',
     });
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, width < 640 ? 1.5 : 1.75);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
     this.lastViewportW = width;
@@ -1061,49 +1060,100 @@ export class HaerinCustom3DEngine {
     skyBackdrop.position.z = -3.8;
     this.scene.add(skyBackdrop);
 
-    // 2) Drifting Conservatory Petals & Moonlight Fireflies
+    // 2) GPU-Driven Drifting Conservatory Petals & Moonlight Fireflies (0ms CPU overhead per frame!)
     this.sparkleTex = this.createSparkleTexture();
     this.heartTex = this.createHeartTexture();
     this.petalTex = this.createPetalTexture();
 
-    const petalCount = 52;
+    const makeGpuParticleMaterial = (map: THREE.Texture, color: THREE.Color, opacity: number, sizePx: number, isAdditive: boolean, mode: 'petal' | 'firefly') =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
+        uniforms: {
+          uMap: { value: map },
+          uColor: { value: color.clone() },
+          uOpacity: { value: opacity },
+          uTime: { value: 0 },
+          uPointSize: { value: sizePx * dpr },
+        },
+        vertexShader: mode === 'petal' ? `
+          attribute vec3 aSeed;
+          uniform float uTime;
+          uniform float uPointSize;
+          varying float vFade;
+          void main() {
+            vec3 p = position;
+            float speedY = 0.14 + aSeed.x * 0.12;
+            p.y = mod(p.y - uTime * speedY + 1.7, 3.4) - 1.7;
+            p.x = mod(p.x + uTime * (0.06 + aSeed.y * 0.05) + sin(uTime * 0.8 + aSeed.z * 6.28) * 0.14 + 2.4, 4.8) - 2.4;
+            vFade = smoothstep(-1.7, -1.25, p.y) * (1.0 - smoothstep(1.25, 1.7, p.y));
+            vec4 mv = modelViewMatrix * vec4(p, 1.0);
+            gl_PointSize = uPointSize / max(0.8, -mv.z);
+            gl_Position = projectionMatrix * mv;
+          }
+        ` : `
+          attribute vec3 aSeed;
+          uniform float uTime;
+          uniform float uPointSize;
+          varying float vFade;
+          void main() {
+            vec3 p = position;
+            p.x += sin(uTime * 0.45 + aSeed.x * 6.28) * 0.16;
+            p.y += cos(uTime * 0.38 + aSeed.y * 6.28) * 0.12;
+            vFade = 0.65 + 0.35 * sin(uTime * (1.5 + aSeed.z * 1.4) + aSeed.x * 6.28);
+            vec4 mv = modelViewMatrix * vec4(p, 1.0);
+            gl_PointSize = uPointSize / max(0.8, -mv.z);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D uMap;
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          varying float vFade;
+          void main() {
+            vec4 t = texture2D(uMap, gl_PointCoord);
+            float a = t.a * uOpacity * vFade;
+            if (a < 0.01) discard;
+            gl_FragColor = vec4(t.rgb * uColor, a);
+          }
+        `,
+      });
+
+    const petalCount = 48;
     const petalPos = new Float32Array(petalCount * 3);
+    const petalSeeds = new Float32Array(petalCount * 3);
     for (let i = 0; i < petalCount; i++) {
-      petalPos[i * 3 + 0] = (Math.random() - 0.5) * 4.6;
+      petalPos[i * 3 + 0] = (Math.random() - 0.5) * 4.8;
       petalPos[i * 3 + 1] = (Math.random() - 0.5) * 3.4;
       petalPos[i * 3 + 2] = -2.2 + Math.random() * 2.0;
+      petalSeeds[i * 3 + 0] = Math.random();
+      petalSeeds[i * 3 + 1] = Math.random();
+      petalSeeds[i * 3 + 2] = Math.random();
     }
     const petalGeo = new THREE.BufferGeometry();
     petalGeo.setAttribute('position', new THREE.BufferAttribute(petalPos, 3));
-    this.petalMat = new THREE.PointsMaterial({
-      map: this.petalTex,
-      color: this.curPetalColor.clone(),
-      size: 0.072,
-      transparent: true,
-      opacity: this.curPetalOpacity,
-      depthWrite: false,
-    });
+    petalGeo.setAttribute('aSeed', new THREE.BufferAttribute(petalSeeds, 3));
+    this.petalMat = makeGpuParticleMaterial(this.petalTex, this.curPetalColor, this.curPetalOpacity, 28, false, 'petal');
     this.petalPoints = new THREE.Points(petalGeo, this.petalMat);
     this.scene.add(this.petalPoints);
 
-    const ffCount = 96;
+    const ffCount = 80;
     const ffPos = new Float32Array(ffCount * 3);
+    const ffSeeds = new Float32Array(ffCount * 3);
     for (let i = 0; i < ffCount; i++) {
       ffPos[i * 3 + 0] = (Math.random() - 0.5) * 4.8;
       ffPos[i * 3 + 1] = (Math.random() - 0.5) * 3.4;
       ffPos[i * 3 + 2] = -2.3 + Math.random() * 2.1;
+      ffSeeds[i * 3 + 0] = Math.random();
+      ffSeeds[i * 3 + 1] = Math.random();
+      ffSeeds[i * 3 + 2] = Math.random();
     }
     const ffGeo = new THREE.BufferGeometry();
     ffGeo.setAttribute('position', new THREE.BufferAttribute(ffPos, 3));
-    this.fireflyMat = new THREE.PointsMaterial({
-      map: this.sparkleTex,
-      color: this.curFireflyColor.clone(),
-      size: 0.075,
-      transparent: true,
-      opacity: this.curFireflyOpacity,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
+    ffGeo.setAttribute('aSeed', new THREE.BufferAttribute(ffSeeds, 3));
+    this.fireflyMat = makeGpuParticleMaterial(this.sparkleTex, this.curFireflyColor, this.curFireflyOpacity, 30, true, 'firefly');
     this.fireflyPoints = new THREE.Points(ffGeo, this.fireflyMat);
     this.scene.add(this.fireflyPoints);
 
@@ -1405,7 +1455,7 @@ export class HaerinCustom3DEngine {
 
     const planeH = 2.0;
     const planeW = planeH * rig.aspect;
-    const geo = new THREE.PlaneGeometry(planeW, planeH, 96, 128);
+    const geo = new THREE.PlaneGeometry(planeW, planeH, 48, 64);
 
     const uniforms: Record<string, THREE.IUniform> = {
       uCharMap: { value: views[0] },
@@ -1482,7 +1532,7 @@ export class HaerinCustom3DEngine {
     if (pose === 'spin') {
       this.activePose = 'spin';
       this.poseTimer = 0;
-      this.poseDuration = 4.6;
+      this.poseDuration = 3.4;
       this.orbitVelDeg = 0;
       this.orbitTargetDeg = null;
       this.spinBaseAngleDeg = Math.round(this.orbitAngleDeg / 360) * 360;
@@ -1638,6 +1688,10 @@ export class HaerinCustom3DEngine {
     if (w === this.lastViewportW && h === this.lastViewportH) return;
     this.lastViewportW = w;
     this.lastViewportH = h;
+    const dpr = Math.min(window.devicePixelRatio || 1, w < 640 ? 1.5 : 1.75);
+    this.renderer.setPixelRatio(dpr);
+    this.petalMat.uniforms.uPointSize.value = 28 * dpr;
+    this.fireflyMat.uniforms.uPointSize.value = 30 * dpr;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
@@ -1729,8 +1783,10 @@ export class HaerinCustom3DEngine {
     }
 
     const now = performance.now();
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTimeMs) / 1000));
+    const rawDt = Math.min(0.033, Math.max(0.004, (now - this.lastTimeMs) / 1000));
     this.lastTimeMs = now;
+    this.smoothDt = THREE.MathUtils.lerp(this.smoothDt, rawDt, 0.45);
+    const dt = this.smoothDt;
     this.elapsed += dt;
 
     const t = this.elapsed;
@@ -1788,19 +1844,25 @@ export class HaerinCustom3DEngine {
     const lcfg = CONSERVATORY_LIGHTS[this.lightMode] ?? CONSERVATORY_LIGHTS.morning;
     const colA = 1 - Math.exp(-3.8 * dt);
 
-    const targetRim = new THREE.Color(lcfg.rimColor).lerp(
-      new THREE.Color(this.headpatTimer > 0 ? 0xffa8d8 : pal.rim),
-      this.lightMode === 'morning' ? 0.16 : 0.28,
-    );
+    this.tmpRimTarget.setHex(lcfg.rimColor);
+    this.tmpMoodRim.setHex(this.headpatTimer > 0 ? 0xffa8d8 : pal.rim);
+    this.tmpRimTarget.lerp(this.tmpMoodRim, this.lightMode === 'morning' ? 0.16 : 0.28);
 
-    this.curBgTint.lerp(new THREE.Color(lcfg.bgTint), colA);
-    this.curShadowTint.lerp(new THREE.Color(lcfg.shadowTint), colA);
-    this.curSunColor.lerp(new THREE.Color(lcfg.sunColor), colA);
-    this.curAmbientTint.lerp(new THREE.Color(lcfg.ambientTint), colA);
-    this.curKeyColor.lerp(new THREE.Color(lcfg.keyColor), colA);
-    this.curRim.lerp(targetRim, colA);
-    this.curPetalColor.lerp(new THREE.Color(lcfg.petalColor), colA);
-    this.curFireflyColor.lerp(new THREE.Color(lcfg.fireflyColor), colA);
+    this.tmpColor.setHex(lcfg.bgTint);
+    this.curBgTint.lerp(this.tmpColor, colA);
+    this.tmpColor.setHex(lcfg.shadowTint);
+    this.curShadowTint.lerp(this.tmpColor, colA);
+    this.tmpColor.setHex(lcfg.sunColor);
+    this.curSunColor.lerp(this.tmpColor, colA);
+    this.tmpColor.setHex(lcfg.ambientTint);
+    this.curAmbientTint.lerp(this.tmpColor, colA);
+    this.tmpColor.setHex(lcfg.keyColor);
+    this.curKeyColor.lerp(this.tmpColor, colA);
+    this.curRim.lerp(this.tmpRimTarget, colA);
+    this.tmpColor.setHex(lcfg.petalColor);
+    this.curPetalColor.lerp(this.tmpColor, colA);
+    this.tmpColor.setHex(lcfg.fireflyColor);
+    this.curFireflyColor.lerp(this.tmpColor, colA);
 
     this.curBgExposure = THREE.MathUtils.lerp(this.curBgExposure, lcfg.bgExposure, colA);
     this.curBeamStrength = THREE.MathUtils.lerp(this.curBeamStrength, lcfg.beamStrength, colA);
@@ -1822,25 +1884,14 @@ export class HaerinCustom3DEngine {
       this.pointerY * 0.7,
     );
 
-    // Animate drifting petals (downward breeze) and nocturnal fireflies (gentle float)
-    this.petalMat.color.copy(this.curPetalColor);
-    this.petalMat.opacity = this.curPetalOpacity;
-    if (this.curPetalOpacity > 0.02) {
-      const pAttr = this.petalPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < pAttr.count; i++) {
-        let px = pAttr.getX(i) + (0.08 + Math.sin(t * 0.9 + i) * 0.05) * dt;
-        let py = pAttr.getY(i) - (0.14 + (i % 5) * 0.025) * dt;
-        if (py < -1.7) py = 1.7;
-        if (px > 2.4) px = -2.4;
-        pAttr.setXY(i, px, py);
-      }
-      pAttr.needsUpdate = true;
-    }
+    // Update GPU-driven petal & firefly uniforms (0 buffer uploads per frame!)
+    (this.petalMat.uniforms.uColor.value as THREE.Color).copy(this.curPetalColor);
+    this.petalMat.uniforms.uOpacity.value = this.curPetalOpacity;
+    this.petalMat.uniforms.uTime.value = t;
 
-    this.fireflyMat.color.copy(this.curFireflyColor);
-    this.fireflyMat.opacity = this.curFireflyOpacity * (0.85 + 0.15 * Math.sin(t * 2.1));
-    this.fireflyPoints.rotation.y = Math.sin(t * 0.14) * 0.14;
-    this.fireflyPoints.position.y = Math.sin(t * 0.4) * 0.05;
+    (this.fireflyMat.uniforms.uColor.value as THREE.Color).copy(this.curFireflyColor);
+    this.fireflyMat.uniforms.uOpacity.value = this.curFireflyOpacity;
+    this.fireflyMat.uniforms.uTime.value = t;
 
     // Update burst hearts/sparkles
     for (let i = this.bursts.length - 1; i >= 0; i--) {
@@ -1902,14 +1953,15 @@ export class HaerinCustom3DEngine {
     const idxA = Math.floor(normDeg / 45) % 8;
     const idxB = (idxA + 1) % 8;
     const localT = (normDeg - idxA * 45) / 45;
-    // Ultra-tight 6° cross-dissolve strictly across sector midpoints: 100% ghost-free views!
-    const viewBlend = smooth01((localT - 0.43) / 0.14);
-    const shiftWeight = Math.sin(viewBlend * Math.PI);
-    const shiftA = -0.014 * shiftWeight;
-    const shiftB = 0.014 * shiftWeight;
-    // Subtle 3D card micro-yaw within each 45° sector so dragging between stops feels physically solid
-    const sectorBiasDeg = localT < 0.5 ? localT * 45 : (localT - 1) * 45;
-    const sectorYawOffset = THREE.MathUtils.degToRad(-sectorBiasDeg * 0.22 * (1 - shiftWeight * 0.85));
+    // Silky continuous cross-dissolve across sectors (paired with magnetic snap to crisp 45° views when idle!)
+    const rawBlend = smooth01((localT - 0.14) / 0.72);
+    const shiftWeight = Math.sin(rawBlend * Math.PI);
+    const frontSwap = idxB === 0;
+    const slotAIdx = frontSwap ? 0 : idxA;
+    const slotBIdx = frontSwap ? idxA : idxB;
+    const viewBlend = frontSwap ? 1.0 - rawBlend : rawBlend;
+    const shiftA = frontSwap ? 0.012 * shiftWeight : -0.012 * shiftWeight;
+    const shiftB = frontSwap ? -0.012 * shiftWeight : 0.012 * shiftWeight;
 
     const distFromFrontDeg = Math.abs(shortestAngleDeltaDeg(0, normDeg));
     const faceRigWeight = 1.0 - smooth01((distFromFrontDeg - 8.0) / 14.0);
@@ -2361,11 +2413,11 @@ export class HaerinCustom3DEngine {
       }
     }
 
-    this.charGroup.rotation.y = this.smoothYaw * 0.14 * faceRigWeight + sectorYawOffset;
+    this.charGroup.rotation.y = this.smoothYaw * 0.14 * faceRigWeight;
     this.charGroup.rotation.x = -this.smoothPitch * 0.06;
 
-    u.uCharMap.value = this.viewTextures[idxA] ?? this.viewTextures[0];
-    u.uCharMapB.value = this.viewTextures[idxB] ?? this.viewTextures[idxA] ?? this.viewTextures[0];
+    u.uCharMap.value = this.viewTextures[slotAIdx] ?? this.viewTextures[0];
+    u.uCharMapB.value = this.viewTextures[slotBIdx] ?? this.viewTextures[slotAIdx] ?? this.viewTextures[0];
     u.uViewBlend.value = viewBlend;
     u.uViewShiftA.value = shiftA;
     u.uViewShiftB.value = shiftB;

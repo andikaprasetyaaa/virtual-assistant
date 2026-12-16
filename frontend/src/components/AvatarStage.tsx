@@ -312,7 +312,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             type="button"
             onClick={() => setTopBarOpen(true)}
             title="Tampilkan bar atas"
-            className="rin-anim-pill-pop flex h-8 w-8 items-center justify-center rounded-full border border-white/12 bg-black/45 text-white/70 backdrop-blur-xl transition hover:bg-black/70 hover:text-white cursor-pointer focus:outline-none"
+            className="rin-anim-pill-pop flex h-8 w-8 items-center justify-center rounded-full border border-white/12 bg-black/45 text-white/70 backdrop-blur-md transition hover:bg-black/70 hover:text-white cursor-pointer focus:outline-none"
           >
             <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.7} />
           </button>
@@ -324,10 +324,10 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             onToggleZenMode();
           }}
           title={zenMode ? 'Tampilkan kontrol (H)' : 'Sembunyikan semua UI (H)'}
-          className={`flex h-8 items-center gap-1.5 rounded-full border backdrop-blur-xl transition-all duration-300 cursor-pointer focus:outline-none ${
+          className={`flex h-8 items-center gap-1.5 rounded-full border backdrop-blur-md transition-all duration-300 cursor-pointer focus:outline-none ${
             zenMode
               ? 'w-8 justify-center border-white/18 bg-zinc-950/45 text-white/80 opacity-60 hover:opacity-100 hover:bg-zinc-950/80 hover:text-white'
-              : 'w-8 justify-center md:w-auto md:px-2.5 border-white/18 bg-zinc-950/72 text-[11px] font-medium text-white/90 hover:bg-zinc-950/88 hover:text-white shadow-lg'
+              : 'w-8 justify-center md:w-auto md:px-2.5 border-white/18 bg-zinc-950/78 text-[11px] font-medium text-white/90 hover:bg-zinc-950/88 hover:text-white shadow-lg'
           }`}
         >
           {zenMode ? (
@@ -354,7 +354,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
           <button
             type="button"
             onClick={() => setMobileLightMenuOpen((v) => !v)}
-            className="flex h-8 items-center gap-1.5 rounded-full border border-white/18 bg-zinc-950/72 pl-2.5 pr-2.5 text-[11px] font-medium text-white/95 backdrop-blur-2xl shadow-lg cursor-pointer focus:outline-none"
+            className="flex h-8 items-center gap-1.5 rounded-full border border-white/18 bg-zinc-950/78 pl-2.5 pr-2.5 text-[11px] font-medium text-white/95 backdrop-blur-md shadow-lg cursor-pointer focus:outline-none"
           >
             <span
               title={isConnected ? 'Terhubung' : 'Offline'}
@@ -373,7 +373,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
           </button>
 
           {mobileLightMenuOpen && !hideTop && (
-            <div className="rin-anim-pill-pop absolute left-0 top-10 z-40 flex w-44 flex-col gap-0.5 rounded-2xl border border-white/16 bg-zinc-950/92 p-1.5 shadow-2xl backdrop-blur-2xl">
+            <div className="rin-anim-pill-pop absolute left-0 top-10 z-40 flex w-44 flex-col gap-0.5 rounded-2xl border border-white/16 bg-zinc-950/92 p-1.5 shadow-2xl backdrop-blur-md">
               {STUDIO_LIGHT_MODES.map((mode) => (
                 <button
                   key={mode.id}
@@ -398,7 +398,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
 
         {/* Desktop (md+): Inline 4-Mode Conservatory Lighting Switcher */}
         <div
-          className={`hidden md:flex items-center gap-0.5 rounded-full border border-white/18 bg-zinc-950/72 p-1 backdrop-blur-2xl shadow-lg ${
+          className={`hidden md:flex items-center gap-0.5 rounded-full border border-white/18 bg-zinc-950/78 p-1 backdrop-blur-md shadow-lg ${
             hideTop ? 'pointer-events-none' : 'pointer-events-auto'
           }`}
         >
@@ -442,10 +442,10 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
                 }
               }}
               title={isRotatedFromFront ? `Kembali ke depan 0° (${orbitDeg}°)` : 'Putar Turntable 360°'}
-              className={`flex h-8 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-2xl transition cursor-pointer focus:outline-none shadow-lg ${
+              className={`flex h-8 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-md transition cursor-pointer focus:outline-none shadow-lg ${
                 isRotatedFromFront
                   ? 'border-white bg-white text-zinc-950 hover:bg-zinc-200'
-                  : 'border-white/18 bg-zinc-950/72 text-white/90 hover:bg-zinc-950/88 hover:text-white'
+                  : 'border-white/18 bg-zinc-950/78 text-white/90 hover:bg-zinc-950/88 hover:text-white'
               }`}
             >
               {isRotatedFromFront ? (
@@ -465,7 +465,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
               type="button"
               onClick={onTestVoice}
               title="Putar sampel suara Haerin"
-              className="flex h-8 w-8 sm:w-auto items-center justify-center sm:gap-1.5 rounded-full border border-white/18 bg-zinc-950/72 sm:px-3 text-[11px] font-medium text-white/90 backdrop-blur-2xl transition hover:bg-zinc-950/88 hover:text-white shadow-lg cursor-pointer focus:outline-none"
+              className="flex h-8 w-8 sm:w-auto items-center justify-center sm:gap-1.5 rounded-full border border-white/18 bg-zinc-950/78 sm:px-3 text-[11px] font-medium text-white/90 backdrop-blur-md transition hover:bg-zinc-950/88 hover:text-white shadow-lg cursor-pointer focus:outline-none"
             >
               <AudioLines className="h-3.5 w-3.5 text-white/85" strokeWidth={1.7} />
               <span className="hidden sm:inline">Suara</span>
@@ -475,7 +475,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
               type="button"
               onClick={onCycleEmotion}
               title="Ekspresi wajah"
-              className="hidden sm:flex h-8 items-center gap-2 rounded-full border border-white/18 bg-zinc-950/72 px-3 text-[11px] font-medium text-white/95 backdrop-blur-2xl transition hover:bg-zinc-950/88 shadow-lg cursor-pointer focus:outline-none"
+              className="hidden sm:flex h-8 items-center gap-2 rounded-full border border-white/18 bg-zinc-950/78 px-3 text-[11px] font-medium text-white/95 backdrop-blur-md transition hover:bg-zinc-950/88 shadow-lg cursor-pointer focus:outline-none"
             >
               <span className={`h-1.5 w-1.5 rounded-full ${moodMeta.dot}`} />
               <span>{moodMeta.label}</span>
@@ -493,13 +493,13 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
               type="button"
               onClick={cycleCameraMobile}
               title={`Kamera: ${CAMERA_OPTIONS.find((c) => c.id === cameraPreset)?.label ?? 'Portrait'}`}
-              className="flex lg:hidden h-8 w-8 items-center justify-center rounded-full border border-white/18 bg-zinc-950/72 text-white/90 backdrop-blur-2xl transition hover:bg-zinc-950/88 hover:text-white shadow-lg cursor-pointer focus:outline-none"
+              className="flex lg:hidden h-8 w-8 items-center justify-center rounded-full border border-white/18 bg-zinc-950/78 text-white/90 backdrop-blur-md transition hover:bg-zinc-950/88 hover:text-white shadow-lg cursor-pointer focus:outline-none"
             >
               <Focus className="h-3.5 w-3.5" strokeWidth={1.7} />
             </button>
 
             {/* Desktop (lg+): 3-Way Camera Segmented Control */}
-            <div className="hidden lg:flex h-8 items-center gap-0.5 rounded-full border border-white/18 bg-zinc-950/72 p-0.5 backdrop-blur-2xl shadow-lg">
+            <div className="hidden lg:flex h-8 items-center gap-0.5 rounded-full border border-white/18 bg-zinc-950/78 p-0.5 backdrop-blur-md shadow-lg">
               <Focus className="ml-2 mr-0.5 h-3.5 w-3.5 text-white/55" strokeWidth={1.65} />
               {CAMERA_OPTIONS.map((cam) => (
                 <button
@@ -524,7 +524,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
                 setTopBarOpen(false);
               }}
               title="Sembunyikan bar atas"
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/18 bg-zinc-950/72 text-white/75 backdrop-blur-2xl transition hover:bg-zinc-950/88 hover:text-white shadow-lg cursor-pointer focus:outline-none"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/18 bg-zinc-950/78 text-white/75 backdrop-blur-md transition hover:bg-zinc-950/88 hover:text-white shadow-lg cursor-pointer focus:outline-none"
             >
               <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.7} />
             </button>
@@ -534,7 +534,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             <button
               type="button"
               onClick={onUnlockAudio}
-              className="rin-anim-pill-pop flex items-center gap-1.5 rounded-full border border-amber-300/40 bg-black/75 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-black/90 backdrop-blur-xl cursor-pointer focus:outline-none"
+              className="rin-anim-pill-pop flex items-center gap-1.5 rounded-full border border-amber-300/40 bg-black/75 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-black/90 backdrop-blur-md cursor-pointer focus:outline-none"
             >
               <VolumeX className="h-3.5 w-3.5" strokeWidth={1.7} />
               <span>Aktifkan Suara</span>
@@ -550,7 +550,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             type="button"
             onClick={dismissReactionToast}
             title="Klik untuk menyembunyikan"
-            className={`pointer-events-auto rounded-full border border-white/15 bg-black/68 px-4 py-1.5 text-xs font-medium text-white/90 shadow-2xl backdrop-blur-2xl cursor-pointer transition hover:bg-black/85 focus:outline-none ${
+            className={`pointer-events-auto rounded-full border border-white/15 bg-black/68 px-4 py-1.5 text-xs font-medium text-white/90 shadow-2xl backdrop-blur-md cursor-pointer transition hover:bg-black/85 focus:outline-none ${
               toastClosing ? 'rin-anim-caption-out' : 'rin-anim-caption-in'
             }`}
           >
@@ -564,7 +564,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
         <div className="pointer-events-none absolute bottom-[4.75rem] sm:bottom-[5rem] left-1/2 w-[min(92%,540px)] -translate-x-1/2 px-2 z-20">
           {interimSpeech && (
             <div className="mb-1.5 flex justify-center">
-              <div className="rin-anim-caption-in flex items-center gap-1.5 rounded-full border border-white/15 bg-black/72 px-3.5 py-1 text-xs text-white/90 shadow-lg backdrop-blur-xl">
+              <div className="rin-anim-caption-in flex items-center gap-1.5 rounded-full border border-white/15 bg-black/72 px-3.5 py-1 text-xs text-white/90 shadow-lg backdrop-blur-md">
                 <Mic className="h-3 w-3 text-emerald-400 shrink-0" strokeWidth={1.8} />
                 <span className="truncate max-w-[78vw]">{interimSpeech}</span>
               </div>
@@ -572,7 +572,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
           )}
           {captionVisible && subtitle && (
             <div
-              className={`pointer-events-auto relative rounded-2xl border border-white/12 bg-black/68 pl-4 pr-9 py-2.5 text-center text-xs leading-relaxed text-white/90 shadow-2xl backdrop-blur-2xl ${
+              className={`pointer-events-auto relative rounded-2xl border border-white/12 bg-black/68 pl-4 pr-9 py-2.5 text-center text-xs leading-relaxed text-white/90 shadow-2xl backdrop-blur-md ${
                 captionClosing ? 'rin-anim-caption-out' : 'rin-anim-caption-in'
               }`}
             >
@@ -599,7 +599,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             setCaptionVisible(true);
           }}
           title="Tampilkan teks terakhir"
-          className="rin-anim-pill-pop pointer-events-auto absolute bottom-[4.75rem] right-3 sm:bottom-20 sm:right-4 z-20 flex items-center gap-1.5 rounded-full border border-white/12 bg-black/50 px-3 py-1.5 text-[11px] font-medium text-white/75 opacity-75 shadow-lg backdrop-blur-xl transition hover:opacity-100 hover:bg-black/75 hover:text-white cursor-pointer focus:outline-none"
+          className="rin-anim-pill-pop pointer-events-auto absolute bottom-[4.75rem] right-3 sm:bottom-20 sm:right-4 z-20 flex items-center gap-1.5 rounded-full border border-white/12 bg-black/50 px-3 py-1.5 text-[11px] font-medium text-white/75 opacity-75 shadow-lg backdrop-blur-md transition hover:opacity-100 hover:bg-black/75 hover:text-white cursor-pointer focus:outline-none"
         >
           <MessageSquareText className="h-3.5 w-3.5" strokeWidth={1.7} />
           <span>Teks</span>
