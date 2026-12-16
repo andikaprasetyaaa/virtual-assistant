@@ -14,6 +14,10 @@ interface __BaseEnv_Env {
 	TELEGRAM_BOT_TOKEN: string;
 	TELEGRAM_CHAT_IDS: string;
 	TELEGRAM_WEBHOOK_SECRET: string;
+	NEO4J_URI?: string;
+	NEO4J_USERNAME?: string;
+	NEO4J_PASSWORD?: string;
+	NEO4J_DATABASE?: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

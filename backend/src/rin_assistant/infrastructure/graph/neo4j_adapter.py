@@ -13,6 +13,7 @@ from neo4j import AsyncDriver, AsyncGraphDatabase, TrustCustomCAs
 from rin_assistant.config import Settings
 from rin_assistant.domain.entities.knowledge_graph import (
     ALLOWED_RELATION_TYPES,
+    EntityType,
     ExtractedKnowledge,
     GraphSearchHit,
     GraphStats,
@@ -113,6 +114,8 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
         schema_statements = [
             "CREATE CONSTRAINT rin_entity_key IF NOT EXISTS FOR (e:Entity) REQUIRE e.canonical_key IS UNIQUE",
             "CREATE CONSTRAINT rin_conv_key IF NOT EXISTS FOR (c:Conversation) REQUIRE c.conv_key IS UNIQUE",
+            "CREATE CONSTRAINT rin_source_name IF NOT EXISTS FOR (s:AISource) REQUIRE s.name IS UNIQUE",
+            "CREATE INDEX rin_entity_type_idx IF NOT EXISTS FOR (e:Entity) ON (e.entity_type)",
             "CREATE FULLTEXT INDEX rin_entity_fulltext IF NOT EXISTS FOR (e:Entity) ON EACH [e.name, e.summary, e.aliases_text]",
             (
                 "CREATE VECTOR INDEX rin_entity_embedding IF NOT EXISTS "
@@ -149,19 +152,31 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
         conv_key = f"{knowledge.source_ai.value}:{knowledge.conversation_id}"
         observed_iso = (knowledge.observed_at or datetime.now(UTC)).isoformat()
 
-        entity_rows = [
-            {
-                "canonical_key": e.canonical_key,
-                "name": e.name,
-                "entity_type": e.entity_type.value,
-                "summary": e.summary,
-                "aliases": e.aliases,
-                "confidence": e.confidence,
-                "embedding": e.embedding,
-            }
-            for e in knowledge.entities
-            if e.canonical_key
-        ]
+        valid_labels = {et.value for et in EntityType}
+        grouped_entities: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        total_entities = 0
+        for e in knowledge.entities:
+            if not e.canonical_key:
+                continue
+            label = e.entity_type.value if e.entity_type.value in valid_labels else "Concept"
+            grouped_entities[label].append(
+                {
+                    "canonical_key": e.canonical_key,
+                    "name": e.name,
+                    "entity_type": label,
+                    "summary": e.summary,
+                    "aliases": e.aliases,
+                    "confidence": e.confidence,
+                    "embedding": e.embedding,
+                }
+            )
+            total_entities += 1
+
+        is_dummy = bool(
+            knowledge.metadata.get("is_dummy")
+            or str(knowledge.conversation_id).startswith("dummy:")
+        )
+        data_kind = str(knowledge.metadata.get("data_kind") or "conversation")
 
         grouped_rels: dict[str, list[dict[str, Any]]] = defaultdict(list)
         total_rels = 0
@@ -184,9 +199,10 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
             total_rels += 1
 
         async with driver.session(database=self._settings.neo4j_database) as session:
-            # 1. Conversation provenance node
+            # 1. Conversation + AISource provenance nodes
             await session.run(
                 """
+                MERGE (s:AISource {name: $source_ai})
                 MERGE (c:Conversation {conv_key: $conv_key})
                 ON CREATE SET c.created_at = datetime($observed_at)
                 SET c.external_id = $external_id,
@@ -194,7 +210,10 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                     c.title = $title,
                     c.summary = $summary,
                     c.key_facts = $key_facts,
+                    c.data_kind = $data_kind,
+                    c.is_dummy = $is_dummy,
                     c.updated_at = datetime()
+                MERGE (c)-[:FROM_SOURCE]->(s)
                 """,
                 conv_key=conv_key,
                 external_id=knowledge.conversation_id,
@@ -202,15 +221,17 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                 title=knowledge.conversation_title,
                 summary=knowledge.summary,
                 key_facts=knowledge.key_facts,
+                data_kind=data_kind,
+                is_dummy=is_dummy,
                 observed_at=observed_iso,
             )
 
-            # 2. Canonical Entities + cross-AI source_ais merge + MENTIONED_IN edge
-            if entity_rows:
-                await session.run(
-                    """
+            # 2. Canonical Entities with secondary Ontology label (:Entity:<EntityType>) + MENTIONED_IN edge
+            for entity_label, rows in grouped_entities.items():
+                # Safe: entity_label is strictly validated against EntityType enum values
+                entity_cypher = f"""
                     UNWIND $rows AS row
-                    MERGE (e:Entity {canonical_key: row.canonical_key})
+                    MERGE (e:Entity {{canonical_key: row.canonical_key}})
                     ON CREATE SET
                         e.name = row.name,
                         e.entity_type = row.entity_type,
@@ -242,17 +263,20 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                             WHEN row.confidence > coalesce(e.confidence, 0.0) THEN row.confidence
                             ELSE e.confidence
                         END
-                    SET e.updated_at = datetime(),
+                    SET e:{entity_label},
+                        e.updated_at = datetime(),
                         e.aliases_text = reduce(acc = '', a IN coalesce(e.aliases, []) | acc + ' ' + a),
                         e.embedding = CASE
                             WHEN row.embedding IS NOT NULL THEN row.embedding
                             ELSE e.embedding
                         END
                     WITH e
-                    MATCH (c:Conversation {conv_key: $conv_key})
+                    MATCH (c:Conversation {{conv_key: $conv_key}})
                     MERGE (e)-[:MENTIONED_IN]->(c)
-                    """,
-                    rows=entity_rows,
+                """
+                await session.run(
+                    entity_cypher,
+                    rows=rows,
                     source_ai=knowledge.source_ai.value,
                     conv_key=conv_key,
                 )
@@ -279,7 +303,50 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                     source_ai=knowledge.source_ai.value,
                 )
 
-        return len(entity_rows), total_rels
+        return total_entities, total_rels
+
+    async def clear_dummy_data(self) -> dict[str, int]:
+        """Removes seeded dummy conversations, dummy edges, and orphaned entities cleanly."""
+        if not self.is_enabled:
+            return {"conversations_deleted": 0, "relations_deleted": 0, "entities_pruned": 0}
+        driver = self._ensure_driver()
+        async with driver.session(database=self._settings.neo4j_database) as session:
+            rel_res = await session.run(
+                """
+                MATCH (:Entity)-[r]->(:Entity)
+                WHERE r.conversation_id STARTS WITH 'dummy:'
+                   OR split(coalesce(r.conversation_id, ''), ':')[1] STARTS WITH 'dummy'
+                DELETE r
+                RETURN count(r) AS cnt
+                """
+            )
+            rel_row = await rel_res.single()
+
+            conv_res = await session.run(
+                """
+                MATCH (c:Conversation)
+                WHERE c.is_dummy = true OR c.external_id STARTS WITH 'dummy:'
+                DETACH DELETE c
+                RETURN count(c) AS cnt
+                """
+            )
+            conv_row = await conv_res.single()
+
+            ent_res = await session.run(
+                """
+                MATCH (e:Entity)
+                WHERE NOT (e)-[:MENTIONED_IN]->(:Conversation)
+                DETACH DELETE e
+                RETURN count(e) AS cnt
+                """
+            )
+            ent_row = await ent_res.single()
+
+        return {
+            "conversations_deleted": int(conv_row["cnt"]) if conv_row else 0,
+            "relations_deleted": int(rel_row["cnt"]) if rel_row else 0,
+            "entities_pruned": int(ent_row["cnt"]) if ent_row else 0,
+        }
 
     async def search_graph(
         self,

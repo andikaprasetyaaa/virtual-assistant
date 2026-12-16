@@ -24,6 +24,7 @@ from rin_assistant.domain.entities.knowledge_graph import (
     NormalizedMessage,
     normalize_entity_key,
     sanitize_relation_type,
+    validate_ontology_subgraph,
 )
 from rin_assistant.domain.ports.knowledge_graph import (
     GraphExtractorPort,
@@ -486,3 +487,173 @@ def test_graph_api_endpoints_and_cli_dry_run(tmp_path: Path) -> None:
     export_file.write_bytes(claude_payload)
     exit_code = cli_import_chats.main([str(export_file), "--dry-run"])
     assert exit_code == 0
+
+
+def test_anthropic_projects_memories_and_users_pii_skip() -> None:
+    projects_payload = json.dumps(
+        [
+            {
+                "uuid": "proj-1",
+                "name": "RIN Virtual Assistant",
+                "description": "Agentic assistant with 3D avatar and Neo4j memory.",
+                "prompt_template": "Always respond concisely and verify deadlines before accepting new tasks.",
+                "docs": [
+                    {
+                        "uuid": "doc-1",
+                        "filename": "architecture.md",
+                        "content": "Uses Clean Architecture, Neo4j AuraDB, FastAPI, ADK, and Cloudflare Workers.",
+                    }
+                ],
+                "created_at": "2026-01-10T08:00:00Z",
+            }
+        ]
+    ).encode("utf-8")
+
+    parsed_projects = parse_export_bytes("projects.json", projects_payload, source_hint="auto")
+    assert len(parsed_projects) == 1
+    assert parsed_projects[0].source_ai == AISource.CLAUDE
+    assert parsed_projects[0].metadata.get("data_kind") == "claude_project"
+    assert parsed_projects[0].metadata.get("single_doc") is True
+    assert "architecture.md" in parsed_projects[0].messages[0].content
+
+    memories_payload = json.dumps(
+        [
+            {
+                "conversations_memory": "User Andika builds AI agents, trades/studies quantitative architecture, and prefers concise Indonesian/English answers.",
+                "project_memories": {
+                    "proj-1": "Deployed on Cloudflare Workers with Neo4j AuraDB graph memory."
+                },
+                "account_uuid": "acct-123",
+            }
+        ]
+    ).encode("utf-8")
+
+    parsed_memories = parse_export_bytes("memories.json", memories_payload, source_hint="auto")
+    assert len(parsed_memories) == 2
+    assert all(c.source_ai == AISource.CLAUDE for c in parsed_memories)
+    assert {c.metadata.get("data_kind") for c in parsed_memories} == {
+        "claude_memory",
+        "claude_project_memory",
+    }
+    assert all(c.metadata.get("single_doc") is True for c in parsed_memories)
+
+    users_payload = json.dumps(
+        [
+            {
+                "uuid": "user-1",
+                "full_name": "Andika Prasetya",
+                "email_address": "user@example.com",
+                "verified_phone_number": "+6200000000",
+            }
+        ]
+    ).encode("utf-8")
+    assert parse_export_bytes("users.json", users_payload, source_hint="auto") == []
+    assert parse_export_bytes("users.json", users_payload, source_hint="claude") == []
+
+
+async def test_single_doc_anthropic_not_skipped_by_use_case(tmp_path: Path) -> None:
+    db = AsyncSQLiteDatabase(tmp_path / "single_doc.db")
+    await db.connect()
+    try:
+        checkpoint_repo = SQLiteIngestionCheckpointRepository(db)
+        fake_repo = FakeKnowledgeGraphRepository(enabled=True)
+        extractor = GeminiGraphExtractor(Settings(google_api_key=""))
+        uc = KnowledgeGraphUseCase(fake_repo, extractor, checkpoint_repo)
+
+        mem_payload = json.dumps(
+            [
+                {
+                    "conversations_memory": "Andika Prasetya prefers `Neo4j` AuraDB and `FastAPI` Clean Architecture for RIN memory.",
+                    "project_memories": {},
+                    "account_uuid": "acct-999",
+                }
+            ]
+        ).encode("utf-8")
+
+        report = await uc.import_export_bytes(
+            filename="memories.json",
+            data=mem_payload,
+            source_hint="claude",
+        )
+        assert report.imported_conversations == 1
+        assert report.skipped_trivial == 0
+        assert report.entities_upserted >= 1
+    finally:
+        await db.close()
+
+
+def test_validate_ontology_subgraph() -> None:
+    valid = ExtractedKnowledge(
+        conversation_id="val-1",
+        source_ai=AISource.CLAUDE,
+        conversation_title="Valid Ontology",
+        summary="Andika uses Neo4j",
+        entities=[
+            GraphEntity(
+                name="Andika Prasetya",
+                entity_type=EntityType.PERSON,
+                canonical_key=normalize_entity_key("Andika Prasetya"),
+            ),
+            GraphEntity(
+                name="Neo4j AuraDB",
+                entity_type=EntityType.TECHNOLOGY,
+                canonical_key=normalize_entity_key("Neo4j AuraDB"),
+            ),
+        ],
+        relations=[
+            GraphRelation(
+                source_key=normalize_entity_key("Andika Prasetya"),
+                target_key=normalize_entity_key("Neo4j AuraDB"),
+                relation_type="USES",
+                fact="Andika uses Neo4j AuraDB",
+                source_ai=AISource.CLAUDE,
+                conversation_id="val-1",
+            )
+        ],
+    )
+    assert validate_ontology_subgraph(valid) == []
+
+    invalid = ExtractedKnowledge(
+        conversation_id="val-1",
+        source_ai=AISource.CLAUDE,
+        conversation_title="Invalid Ontology",
+        summary="Invalid test",
+        entities=valid.entities,
+        relations=[
+            GraphRelation(
+                source_key=normalize_entity_key("Andika Prasetya"),
+                target_key="missing_node_key",
+                relation_type="INVALID_REL_TYPE",
+                fact="Dangling invalid relation",
+                source_ai=AISource.CLAUDE,
+                conversation_id="val-1",
+            )
+        ],
+    )
+    errors = validate_ontology_subgraph(invalid)
+    assert len(errors) >= 2
+    assert any("relation_type" in e for e in errors)
+    assert any("target_key" in e for e in errors)
+
+
+def test_graph_ontology_endpoint(tmp_path: Path) -> None:
+    settings = Settings(
+        google_api_key="",
+        telegram_bot_token="",
+        voice_engine="none",
+        stt_provider="none",
+        scheduler_enabled=False,
+        neo4j_enabled=False,
+        data_dir=str(tmp_path / "data"),
+        sqlite_db_path=str(tmp_path / "data" / "ont_api.db"),
+        langgraph_checkpoint_db=str(tmp_path / "data" / "ont_ckpt.db"),
+        knowledge_dir=str(tmp_path / "knowledge"),
+    )
+    app = create_app(settings=settings, start_background=False)
+    with TestClient(app) as client:
+        resp = client.get("/api/v1/graph/ontology")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["node_types"]) == 10
+        assert len(data["relation_types"]) == 16
+        assert len(data["provenance_nodes"]) == 2

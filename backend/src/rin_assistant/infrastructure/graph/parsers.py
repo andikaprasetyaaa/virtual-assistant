@@ -196,12 +196,18 @@ def _parse_claude_items(items: list[dict[str, Any]]) -> list[NormalizedConversat
                 continue
             sender = _normalize_role(m.get("sender") or m.get("role"))
             text = _extract_text_blocks(m.get("text") or m.get("content"))
-            if not text:
+            att_texts = [
+                str(att.get("extracted_content") or "").strip()
+                for att in (m.get("attachments") or [])
+                if isinstance(att, dict) and att.get("extracted_content")
+            ]
+            combined = "\n\n".join(p for p in [text, *att_texts] if p).strip()
+            if not combined:
                 continue
             messages.append(
                 NormalizedMessage(
                     role=sender,
-                    content=text,
+                    content=combined,
                     timestamp=_parse_timestamp(m.get("created_at")),
                 )
             )
@@ -217,9 +223,112 @@ def _parse_claude_items(items: list[dict[str, Any]]) -> list[NormalizedConversat
                 messages=messages,
                 created_at=_parse_timestamp(item.get("created_at")),
                 updated_at=_parse_timestamp(item.get("updated_at")),
+                metadata={"data_kind": "claude_conversation"},
             )
         )
     return convs
+
+
+def _parse_claude_projects(items: list[dict[str, Any]]) -> list[NormalizedConversation]:
+    """Parses Anthropic Claude `projects.json` exports into high-signal project documents."""
+    convs: list[NormalizedConversation] = []
+    for idx, proj in enumerate(items):
+        if not isinstance(proj, dict):
+            continue
+        name = str(proj.get("name") or f"Claude Project #{idx + 1}").strip()
+        desc = str(proj.get("description") or "").strip()
+        prompt_tpl = str(proj.get("prompt_template") or "").strip()
+        sections: list[str] = [f"Project Name: {name}"]
+        if desc:
+            sections.append(f"Description: {desc}")
+        if prompt_tpl:
+            sections.append(f"Custom Instructions / Prompt Template:\n{prompt_tpl}")
+
+        for doc in proj.get("docs") or []:
+            if not isinstance(doc, dict):
+                continue
+            dname = str(doc.get("filename") or "Project Doc").strip()
+            dcontent = str(doc.get("content") or "").strip()
+            if dcontent:
+                sections.append(f"Document [{dname}]:\n{dcontent}")
+
+        body = "\n\n".join(sections).strip()
+        if len(body) < 40 or (not desc and not prompt_tpl and not proj.get("docs")):
+            continue
+        ext_id = f"proj:{proj.get('uuid') or hashlib.sha256(name.encode()).hexdigest()[:12]}"
+        convs.append(
+            NormalizedConversation(
+                source_ai=AISource.CLAUDE,
+                external_id=ext_id,
+                title=f"Claude Project: {name}",
+                messages=[NormalizedMessage(role="user", content=body, timestamp=_parse_timestamp(proj.get("created_at")))],
+                created_at=_parse_timestamp(proj.get("created_at")),
+                updated_at=_parse_timestamp(proj.get("updated_at")),
+                metadata={"single_doc": True, "data_kind": "claude_project"},
+            )
+        )
+    return convs
+
+
+def _parse_claude_memories(data: Any) -> list[NormalizedConversation]:
+    """Parses Anthropic Claude `memories.json` (`conversations_memory` / `project_memories`)."""
+    entries = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
+    convs: list[NormalizedConversation] = []
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        conv_mem = str(entry.get("conversations_memory") or "").strip()
+        if conv_mem:
+            ext_id = f"mem:conversations:{entry.get('account_uuid') or idx}"
+            convs.append(
+                NormalizedConversation(
+                    source_ai=AISource.CLAUDE,
+                    external_id=ext_id,
+                    title="Claude Long-Term Conversations Memory",
+                    messages=[NormalizedMessage(role="user", content=conv_mem)],
+                    metadata={"single_doc": True, "data_kind": "claude_memory"},
+                )
+            )
+        proj_mems = entry.get("project_memories")
+        if isinstance(proj_mems, dict):
+            for proj_uuid, mem_text in proj_mems.items():
+                text = str(mem_text or "").strip()
+                if not text:
+                    continue
+                convs.append(
+                    NormalizedConversation(
+                        source_ai=AISource.CLAUDE,
+                        external_id=f"mem:proj:{proj_uuid}",
+                        title=f"Claude Project Memory ({str(proj_uuid)[:8]})",
+                        messages=[NormalizedMessage(role="user", content=text)],
+                        metadata={"single_doc": True, "data_kind": "claude_project_memory"},
+                    )
+                )
+    return convs
+
+
+def _looks_like_claude_users_pii(items: list[dict[str, Any]]) -> bool:
+    return bool(items) and all(
+        ("email_address" in i or "verified_phone_number" in i)
+        and "chat_messages" not in i
+        and "docs" not in i
+        and "conversations_memory" not in i
+        for i in items
+    )
+
+
+def _parse_claude_json(parsed: Any, filename: str) -> list[NormalizedConversation]:
+    items = parsed if isinstance(parsed, list) else parsed.get("conversations", [parsed]) if isinstance(parsed, dict) else []
+    dict_items = [i for i in items if isinstance(i, dict)]
+    if _looks_like_claude_users_pii(dict_items):
+        return []
+    if any("conversations_memory" in i or "project_memories" in i for i in dict_items):
+        return _parse_claude_memories(parsed)
+    if any("chat_messages" in i for i in dict_items):
+        return _parse_claude_items(dict_items)
+    if any(("docs" in i or "prompt_template" in i) and "name" in i for i in dict_items):
+        return _parse_claude_projects(dict_items)
+    return _parse_generic_json(parsed, AISource.CLAUDE, filename)
 
 
 def _parse_gemini_payload(data: Any, filename: str) -> list[NormalizedConversation]:
@@ -449,9 +558,7 @@ def parse_export_bytes(
         return convs or _parse_generic_json(parsed, AISource.CHATGPT, filename)
 
     if explicit_source == AISource.CLAUDE:
-        items = parsed if isinstance(parsed, list) else parsed.get("conversations", [parsed])
-        convs = _parse_claude_items([i for i in items if isinstance(i, dict)])
-        return convs or _parse_generic_json(parsed, AISource.CLAUDE, filename)
+        return _parse_claude_json(parsed, filename)
 
     if explicit_source == AISource.GEMINI:
         return _parse_gemini_payload(parsed, filename)
@@ -462,19 +569,31 @@ def parse_export_bytes(
     # Auto-detection from JSON structure
     if isinstance(parsed, list):
         dict_items = [i for i in parsed if isinstance(i, dict)]
+        if _looks_like_claude_users_pii(dict_items):
+            return []
         if any("mapping" in i for i in dict_items):
             return _parse_chatgpt_items(dict_items)
         if any("chat_messages" in i for i in dict_items):
             return _parse_claude_items(dict_items)
+        if any("conversations_memory" in i or "project_memories" in i for i in dict_items):
+            return _parse_claude_memories(parsed)
+        if any(("docs" in i or "prompt_template" in i) and "name" in i for i in dict_items):
+            return _parse_claude_projects(dict_items)
         if any("safeHtmlItem" in i or "gemini" in str(i.get("header", "")).lower() or "bard" in str(i.get("header", "")).lower() for i in dict_items):
             return _parse_gemini_payload(parsed, filename)
         return _parse_generic_json(parsed, AISource.GENERIC_JSON, filename)
 
     if isinstance(parsed, dict):
+        if _looks_like_claude_users_pii([parsed]):
+            return []
         if "mapping" in parsed:
             return _parse_chatgpt_items([parsed])
         if "chat_messages" in parsed:
             return _parse_claude_items([parsed])
+        if "conversations_memory" in parsed or "project_memories" in parsed:
+            return _parse_claude_memories(parsed)
+        if ("docs" in parsed or "prompt_template" in parsed) and "name" in parsed:
+            return _parse_claude_projects([parsed])
         if "chunkedPrompt" in parsed or "safeHtmlItem" in parsed:
             return _parse_gemini_payload(parsed, filename)
         if isinstance(parsed.get("conversations"), list):

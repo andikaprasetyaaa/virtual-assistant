@@ -64,7 +64,7 @@ class KnowledgeGraphUseCase:
     def _is_trivial(self, conv: NormalizedConversation) -> bool:
         if conv.total_chars < 60:
             return True
-        if conv.source_ai != AISource.MARKDOWN and len(conv.messages) < 2:
+        if conv.source_ai != AISource.MARKDOWN and not conv.metadata.get("single_doc") and len(conv.messages) < 2:
             return True
         return False
 

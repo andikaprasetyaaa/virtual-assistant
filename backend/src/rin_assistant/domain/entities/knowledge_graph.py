@@ -55,6 +55,92 @@ ALLOWED_RELATION_TYPES: frozenset[str] = frozenset(
     }
 )
 
+ONTOLOGY_SCHEMA: dict[str, Any] = {
+    "version": "1.0",
+    "node_types": [
+        {
+            "label": "Person",
+            "color": "#f472b6",
+            "description": "User, creator, teammate, or named individual referenced in conversations.",
+        },
+        {
+            "label": "Project",
+            "color": "#38bdf8",
+            "description": "Software system, repository, product, or ongoing engineering initiative.",
+        },
+        {
+            "label": "Technology",
+            "color": "#34d399",
+            "description": "Programming language, framework, database, cloud platform, or AI model.",
+        },
+        {
+            "label": "Tool",
+            "color": "#fbbf24",
+            "description": "CLI, SDK, IDE, bot platform, or external API/automation utility.",
+        },
+        {
+            "label": "Concept",
+            "color": "#a78bfa",
+            "description": "Architectural pattern, methodology, ML paradigm, or domain concept.",
+        },
+        {
+            "label": "Goal",
+            "color": "#fb7185",
+            "description": "Personal, technical, career, or training objective.",
+        },
+        {
+            "label": "Preference",
+            "color": "#2dd4bf",
+            "description": "Working style, UX/communication rule, or engineering taste.",
+        },
+        {
+            "label": "Decision",
+            "color": "#f97316",
+            "description": "Explicit technical or strategic choice recorded across sessions.",
+        },
+        {
+            "label": "Organization",
+            "color": "#94a3b8",
+            "description": "Company, lab, community, or team.",
+        },
+        {
+            "label": "Topic",
+            "color": "#818cf8",
+            "description": "Broader subject domain or recurring knowledge theme.",
+        },
+    ],
+    "provenance_nodes": [
+        {
+            "label": "Conversation",
+            "properties": ["conv_key", "source_ai", "title", "summary", "data_kind", "is_dummy"],
+            "description": "Imported chat session, Claude Project, or Claude Memory snapshot.",
+        },
+        {
+            "label": "AISource",
+            "properties": ["name"],
+            "description": "Origin AI platform (claude, chatgpt, gemini, rin, etc.).",
+        },
+    ],
+    "relation_types": [
+        {"type": "USES", "domain": ["Person", "Project"], "range": ["Technology", "Tool", "Concept"], "description": "Actively uses a technology or tool."},
+        {"type": "WORKS_ON", "domain": ["Person", "Organization"], "range": ["Project", "Goal", "Topic"], "description": "Builds, owns, or works on an initiative."},
+        {"type": "PREFERS", "domain": ["Person"], "range": ["Preference", "Technology", "Concept"], "description": "Favored approach, rule, or stack."},
+        {"type": "DECIDED", "domain": ["Person", "Project"], "range": ["Decision", "Technology", "Concept"], "description": "Made a concrete technical or product decision."},
+        {"type": "SOLVED_WITH", "domain": ["Project", "Topic", "Concept"], "range": ["Technology", "Concept", "Tool"], "description": "Resolved a blocker or bug using a technique/tool."},
+        {"type": "LEARNED", "domain": ["Person"], "range": ["Concept", "Technology", "Topic"], "description": "Acquired skill, insight, or domain knowledge."},
+        {"type": "BUILT_WITH", "domain": ["Project", "Tool"], "range": ["Technology", "Tool", "Concept"], "description": "Implementation stack of a system."},
+        {"type": "PART_OF", "domain": ["Project", "Concept", "Tool", "Technology"], "range": ["Project", "Topic", "Concept"], "description": "Component or subsystem membership."},
+        {"type": "RELATES_TO", "domain": ["Concept", "Topic", "Project"], "range": ["Concept", "Topic", "Project"], "description": "Semantic association across topics."},
+        {"type": "DEPENDS_ON", "domain": ["Project", "Technology", "Tool"], "range": ["Technology", "Tool", "Concept"], "description": "Runtime or architectural dependency."},
+        {"type": "COMPARED_WITH", "domain": ["Technology", "Concept", "Tool"], "range": ["Technology", "Concept", "Tool"], "description": "Evaluated trade-offs between alternatives."},
+        {"type": "AVOIDS", "domain": ["Person", "Project"], "range": ["Technology", "Concept", "Preference"], "description": "Explicitly rejected or avoided anti-pattern."},
+        {"type": "SUPERSEDES", "domain": ["Decision", "Technology", "Concept"], "range": ["Decision", "Technology", "Concept"], "description": "Replaces an older decision or tech choice."},
+        {"type": "GOAL_OF", "domain": ["Goal", "Project"], "range": ["Person", "Organization", "Project"], "description": "Objective owned by a person or initiative."},
+        {"type": "BELONGS_TO", "domain": ["Project", "Goal", "Preference"], "range": ["Person", "Organization", "Topic"], "description": "Ownership or domain classification."},
+        {"type": "COLLABORATES_WITH", "domain": ["Person", "Organization"], "range": ["Person", "Organization", "Project"], "description": "Working or organizational collaboration."},
+    ],
+}
+
 _WHITESPACE_RE = re.compile(r"\s+")
 _PUNCT_EDGE_RE = re.compile(r"^[\W_]+|[\W_]+$", re.UNICODE)
 _NON_ALNUM_SEP_RE = re.compile(r"[^\w\s+#./-]", re.UNICODE)
@@ -181,6 +267,38 @@ class ExtractedKnowledge:
     relations: list[GraphRelation] = field(default_factory=list)
     key_facts: list[str] = field(default_factory=list)
     observed_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def validate_ontology_subgraph(knowledge: ExtractedKnowledge) -> list[str]:
+    """Validates an ExtractedKnowledge subgraph against the canonical KG ontology.
+
+    Returns a list of validation error messages (empty list means valid).
+    """
+    errors: list[str] = []
+    valid_entity_types = {et.value for et in EntityType}
+    entity_keys: set[str] = set()
+
+    for idx, ent in enumerate(knowledge.entities):
+        if not ent.canonical_key or ent.canonical_key != normalize_entity_key(ent.canonical_key):
+            errors.append(f"entity[{idx}] invalid canonical_key: {ent.canonical_key!r}")
+        if ent.entity_type.value not in valid_entity_types:
+            errors.append(f"entity[{idx}] unknown entity_type: {ent.entity_type!r}")
+        entity_keys.add(ent.canonical_key)
+
+    for idx, rel in enumerate(knowledge.relations):
+        if rel.relation_type not in ALLOWED_RELATION_TYPES:
+            errors.append(f"relation[{idx}] invalid relation_type: {rel.relation_type!r}")
+        if not rel.source_key or not rel.target_key:
+            errors.append(f"relation[{idx}] missing source_key or target_key")
+        elif rel.source_key == rel.target_key:
+            errors.append(f"relation[{idx}] self-loop on {rel.source_key!r}")
+        if rel.source_key not in entity_keys:
+            errors.append(f"relation[{idx}] dangling source_key: {rel.source_key!r}")
+        if rel.target_key not in entity_keys:
+            errors.append(f"relation[{idx}] dangling target_key: {rel.target_key!r}")
+
+    return errors
 
 
 @dataclass(slots=True)

@@ -28,6 +28,7 @@ import {
   verifyTelegramSecret,
 } from './telegram';
 import { handleLiveVoiceWebSocket } from './live';
+import { Neo4jEdgeClient, ONTOLOGY_SCHEMA } from './neo4j';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -572,6 +573,81 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   if (kbMatch && method === 'DELETE') {
     const deleted = await repo.deleteKnowledge(decodeURIComponent(kbMatch[1]));
     return json({ deleted }, deleted ? 200 : 404);
+  }
+
+  // 6.5) Neo4j AuraDB Cross-AI Knowledge Graph (HTTP Query API v2 + Ontology)
+  if (path === '/api/v1/graph/ontology' && method === 'GET') {
+    return json(ONTOLOGY_SCHEMA);
+  }
+
+  if (path === '/api/v1/graph/status' && method === 'GET') {
+    const neo4j = Neo4jEdgeClient.fromEnv(env);
+    if (!neo4j) {
+      return json({
+        connected: false,
+        backend: 'disabled',
+        entity_count: 0,
+        relation_count: 0,
+        conversation_count: 0,
+        multi_ai_entity_count: 0,
+        sources: {},
+        entity_types: {},
+      });
+    }
+    return json(await neo4j.getStatus());
+  }
+
+  if (path === '/api/v1/graph/subgraph' && method === 'GET') {
+    const neo4j = Neo4jEdgeClient.fromEnv(env);
+    if (!neo4j) {
+      return json({
+        nodes: [],
+        edges: [],
+        stats: {
+          connected: false,
+          backend: 'disabled',
+          entity_count: 0,
+          relation_count: 0,
+          conversation_count: 0,
+          multi_ai_entity_count: 0,
+          sources: {},
+          entity_types: {},
+        },
+        ontology: ONTOLOGY_SCHEMA,
+      });
+    }
+    const sourceAi = url.searchParams.get('source_ai');
+    const entityType = url.searchParams.get('entity_type');
+    const limit = Math.max(1, Math.min(250, Number(url.searchParams.get('limit')) || 120));
+    const [subgraph, stats] = await Promise.all([
+      neo4j.getSubgraph({ sourceAi, entityType, limit }),
+      neo4j.getStatus(),
+    ]);
+    return json({
+      ...subgraph,
+      stats,
+      ontology: ONTOLOGY_SCHEMA,
+    });
+  }
+
+  if (path === '/api/v1/graph/search' && method === 'GET') {
+    const q = (url.searchParams.get('q') || '').trim();
+    if (!q) return json([]);
+    const neo4j = Neo4jEdgeClient.fromEnv(env);
+    if (!neo4j) return json([]);
+    const sourceAi = url.searchParams.get('source_ai');
+    const limit = Math.max(1, Math.min(30, Number(url.searchParams.get('limit')) || 10));
+    return json(await neo4j.search(q, { sourceAi, limit }));
+  }
+
+  const graphEntityMatch = /^\/api\/v1\/graph\/entity\/([^/]+)$/.exec(path);
+  if (graphEntityMatch && method === 'GET') {
+    const neo4j = Neo4jEdgeClient.fromEnv(env);
+    if (!neo4j) {
+      return json({ found: false, entity: null, neighbors: [], edges: [], conversations: [] });
+    }
+    const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit')) || 40));
+    return json(await neo4j.getEntity(decodeURIComponent(graphEntityMatch[1]), limit));
   }
 
   // 7) Skills & Connectors

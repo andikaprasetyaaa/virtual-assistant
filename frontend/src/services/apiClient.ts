@@ -12,6 +12,13 @@ import type {
   TicketAuditResponse,
   VoiceOption,
 } from '../types/assistant';
+import type {
+  GraphEntityDetail,
+  GraphOntologySchema,
+  GraphSearchHit,
+  GraphStatsResponse,
+  GraphSubgraphResponse,
+} from '../types/graph';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiUrl(path), {
@@ -284,4 +291,27 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // --- Neo4j AuraDB Cross-AI Knowledge Graph ---
+  getGraphStatus: () => request<GraphStatsResponse>('/api/v1/graph/status'),
+
+  getGraphOntology: () => request<GraphOntologySchema>('/api/v1/graph/ontology'),
+
+  getGraphSubgraph: (params?: { sourceAi?: string | null; entityType?: string | null; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.sourceAi) qs.set('source_ai', params.sourceAi);
+    if (params?.entityType) qs.set('entity_type', params.entityType);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const q = qs.toString();
+    return request<GraphSubgraphResponse>(q ? `/api/v1/graph/subgraph?${q}` : '/api/v1/graph/subgraph');
+  },
+
+  searchGraph: (q: string, sourceAi?: string | null) => {
+    const qs = new URLSearchParams({ q });
+    if (sourceAi) qs.set('source_ai', sourceAi);
+    return request<GraphSearchHit[]>(`/api/v1/graph/search?${qs.toString()}`);
+  },
+
+  getGraphEntity: (nameOrKey: string) =>
+    request<GraphEntityDetail>(`/api/v1/graph/entity/${encodeURIComponent(nameOrKey)}`),
 };

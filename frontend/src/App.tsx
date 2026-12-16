@@ -9,6 +9,7 @@ import { AvatarStage } from './components/AvatarStage';
 import { CallControls } from './components/CallControls';
 import { CockpitDrawer } from './components/CockpitDrawer';
 import { IncomingCallOverlay, type IncomingAlarmData } from './components/IncomingCallOverlay';
+import { KnowledgeGraphView } from './components/KnowledgeGraphView';
 import { ProactiveToastStack } from './components/ProactiveToastStack';
 import { SettingsModal } from './components/SettingsModal';
 import { AlarmEngine } from './services/alarmEngine';
@@ -45,7 +46,7 @@ const EMOTION_CYCLE: AvatarEmotion[] = [
   'neutral',
 ];
 
-export const App: React.FC = () => {
+const RinStudioApp: React.FC = () => {
   const sessionId = useMemo(() => {
     const existing = window.localStorage.getItem('rin_session_id');
     if (existing) return existing;
@@ -1098,6 +1099,42 @@ export const App: React.FC = () => {
       />
     </div>
   );
+};
+
+export const App: React.FC = () => {
+  const [view, setView] = useState<'studio' | 'graph'>(() => {
+    if (
+      window.location.pathname.startsWith('/graph') ||
+      new URLSearchParams(window.location.search).get('view') === 'graph'
+    ) {
+      return 'graph';
+    }
+    return 'studio';
+  });
+
+  useEffect(() => {
+    const onPop = () => {
+      const isGraph =
+        window.location.pathname.startsWith('/graph') ||
+        new URLSearchParams(window.location.search).get('view') === 'graph';
+      setView(isGraph ? 'graph' : 'studio');
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  if (view === 'graph') {
+    return (
+      <KnowledgeGraphView
+        onBackToStudio={() => {
+          window.history.pushState({}, '', '/');
+          setView('studio');
+        }}
+      />
+    );
+  }
+
+  return <RinStudioApp />;
 };
 
 export default App;

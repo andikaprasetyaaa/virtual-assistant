@@ -188,11 +188,16 @@ class GeminiGraphExtractor(GraphExtractorPort):
                     f"Chunk {idx + 1}/{len(chunks[:4])}:\n\n"
                     f"{chunk}\n\n"
                     "Guidelines:\n"
-                    "- Focus on durable entities: projects, technologies, tools, preferences, decisions, goals, concepts, people.\n"
+                    "- Focus on durable entities: Person, Project, Technology, Tool, Concept, Goal, Preference, Decision, Organization, Topic.\n"
                     "- Use canonical names (e.g. 'Neo4j' not 'neo4j database', 'Python' not 'python3') so nodes merge across AIs.\n"
                     "- Skip ephemeral greetings, generic filler, or throwaway error line numbers.\n"
-                    "- Keep summaries concise (1 sentence) in the same language as the core topic or clear English/Indonesian.\n"
-                    "- Extract up to 15 high-signal entities and 20 factual relations."
+                    "- Keep summaries concise (1 sentence) in clear English or Indonesian.\n"
+                    "- Extract up to 15 high-signal entities and 20 factual relations using ONLY these relation types: "
+                    "USES, WORKS_ON, PREFERS, DECIDED, SOLVED_WITH, LEARNED, BUILT_WITH, PART_OF, RELATES_TO, "
+                    "DEPENDS_ON, COMPARED_WITH, AVOIDS, SUPERSEDES, GOAL_OF, BELONGS_TO, COLLABORATES_WITH.\n"
+                    'Return ONLY valid JSON matching: {"conversation_summary":"...","key_facts":["..."],'
+                    '"entities":[{"name":"...","entity_type":"Technology","summary":"...","aliases":["..."],"confidence":0.9}],'
+                    '"relations":[{"source_name":"...","target_name":"...","relation_type":"USES","fact":"...","confidence":0.9}]}'
                 )
                 resp = await client.aio.models.generate_content(
                     model=model_name,
@@ -200,10 +205,10 @@ class GeminiGraphExtractor(GraphExtractorPort):
                     config=types.GenerateContentConfig(
                         temperature=0.1,
                         response_mime_type="application/json",
-                        response_schema=_LLMExtractionPayload,
                     ),
                 )
                 raw_text = (resp.text or "").strip()
+                raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.IGNORECASE).strip()
                 if not raw_text:
                     continue
                 payload = _LLMExtractionPayload.model_validate_json(raw_text)

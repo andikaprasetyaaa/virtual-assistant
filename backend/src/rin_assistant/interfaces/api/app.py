@@ -26,6 +26,7 @@ from fastapi.responses import Response
 from rin_assistant.config import Settings
 from rin_assistant.domain.entities.avatar import AvatarEmotion
 from rin_assistant.domain.entities.conversation import ChannelType
+from rin_assistant.domain.entities.knowledge_graph import ONTOLOGY_SCHEMA
 from rin_assistant.domain.entities.memory import MemoryCategory
 from rin_assistant.domain.entities.reminder import ReminderKind, ReminderStatus
 from rin_assistant.domain.entities.ticket import (
@@ -635,12 +636,30 @@ def create_app(
             entity_name, hops=hops, limit=limit
         )
 
+    @app.get("/api/v1/graph/ontology")
+    async def graph_ontology() -> dict[str, Any]:
+        return ONTOLOGY_SCHEMA
+
     @app.get("/api/v1/graph/subgraph")
     async def get_graph_subgraph(
         source_ai: str | None = Query(default=None),
         limit: int = Query(default=80, ge=1, le=300),
     ) -> dict[str, Any]:
-        return await container.graph_uc.get_subgraph(source_ai=source_ai, limit=limit)
+        data = await container.graph_uc.get_subgraph(source_ai=source_ai, limit=limit)
+        stats = await container.graph_uc.get_stats()
+        return {
+            **data,
+            "stats": {
+                "connected": stats.connected,
+                "backend": stats.backend,
+                "entity_count": stats.entity_count,
+                "relation_count": stats.relation_count,
+                "conversation_count": stats.conversation_count,
+                "sources": stats.sources,
+                "entity_types": stats.entity_types,
+            },
+            "ontology": ONTOLOGY_SCHEMA,
+        }
 
     @app.get("/api/v1/graph/imports")
     async def list_graph_imports(

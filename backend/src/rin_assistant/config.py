@@ -122,7 +122,7 @@ class Settings(BaseSettings):
 
     @property
     def effective_graph_extraction_model(self) -> str:
-        return self.graph_extraction_model.strip() or self.adk_model
+        return self.graph_extraction_model.strip() or "gemini-3.1-flash-lite"
 
     @property
     def allowed_telegram_chat_ids(self) -> set[int]:

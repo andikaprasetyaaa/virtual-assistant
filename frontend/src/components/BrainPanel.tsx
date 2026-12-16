@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookOpen, Brain, Plus, Search, Trash2 } from 'lucide-react';
+import { BookOpen, Brain, ExternalLink, Network, Plus, Search, Trash2 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 import type { KnowledgeDoc, KnowledgeSearchHit, MemoryItem } from '../types/assistant';
 
@@ -77,6 +77,17 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
           Knowledge RAG ({docs.length})
         </button>
       </div>
+
+      <a
+        href="/graph"
+        className="flex items-center justify-between rounded-2xl border border-white/12 bg-white/[0.04] px-3 py-2 text-xs text-white/90 transition hover:border-white/30 hover:bg-white/[0.08]"
+      >
+        <span className="flex items-center gap-2 font-medium">
+          <Network className="h-3.5 w-3.5 text-white/80" />
+          Open Neo4j AuraDB Knowledge Graph
+        </span>
+        <ExternalLink className="h-3 w-3 text-zinc-400" />
+      </a>
 
       {subTab === 'memory' ? (
         <>
