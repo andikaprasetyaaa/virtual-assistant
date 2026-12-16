@@ -34,7 +34,7 @@ import type {
   VoiceOption,
 } from './types/assistant';
 
-const LIGHT_CYCLE: StudioLightMode[] = ['studio', 'daylight', 'sunset'];
+const LIGHT_CYCLE: StudioLightMode[] = ['morning', 'golden', 'twilight', 'moonlit'];
 const EMOTION_CYCLE: AvatarEmotion[] = [
   'warm',
   'happy',
@@ -65,10 +65,10 @@ const RinStudioApp: React.FC = () => {
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const initialStyle = useMemo<HaerinStyleId>(() => {
     const s = urlParams.get('style');
-    if (s === 'haerin_star' || s === 'haerin_beanie' || s === 'haerin_chic' || s === 'haerin_cozy') {
+    if (s === 'haerin_360') {
       return s;
     }
-    return 'haerin_star';
+    return 'haerin_360';
   }, [urlParams]);
   const initialCam = useMemo<CameraPreset>(() => {
     const c = urlParams.get('cam');
@@ -77,8 +77,8 @@ const RinStudioApp: React.FC = () => {
   }, [urlParams]);
   const initialLight = useMemo<StudioLightMode>(() => {
     const l = urlParams.get('light');
-    if (l === 'studio' || l === 'daylight' || l === 'sunset') return l;
-    return 'studio';
+    if (l === 'morning' || l === 'golden' || l === 'twilight' || l === 'moonlit') return l;
+    return 'morning';
   }, [urlParams]);
 
   const [isConnected, setIsConnected] = useState(false);
@@ -997,6 +997,7 @@ const RinStudioApp: React.FC = () => {
           onStyleInfo={handleStyleInfo}
           onSelectStyle={handleSelectStyle}
           onSelectCameraPreset={setCameraPreset}
+          onSelectLightMode={setLightMode}
           onCycleLightMode={handleCycleLightMode}
           onToggleZenMode={() => setZenMode((v) => !v)}
           onUploadGlb={handleUploadGlb}
@@ -1095,6 +1096,9 @@ const RinStudioApp: React.FC = () => {
         onTestExpression={(em, anim) => {
           setEmotion(em);
           setAnimationSignal((s) => ({ anim, seq: s.seq + 1 }));
+        }}
+        onSpin360={() => {
+          sceneRef.current?.playInteractivePose('spin', true);
         }}
       />
     </div>

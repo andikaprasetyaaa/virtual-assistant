@@ -1,0 +1,60 @@
+{
+  "id": "haerin_360",
+  "name": "Haerin Conservatory 360",
+  "subtitle": "360\u00b0 Interactive Live2D \u00b7 Floral Conservatory",
+  "accent": "#f472b6",
+  "characterUrl": "/live2d/haerin_360/view_000.png?v=h360",
+  "depthUrl": "/live2d/haerin_360/depth_000.png?v=h360",
+  "thumbUrl": "/live2d/haerin_360/thumb.jpg?v=h360",
+  "backgroundUrl": "/live2d/bg/floral_conservatory.jpg?v=h360",
+  "views": {
+    "0": "/live2d/haerin_360/view_000.png?v=h360",
+    "45": "/live2d/haerin_360/view_045.png?v=h360",
+    "90": "/live2d/haerin_360/view_090.png?v=h360",
+    "135": "/live2d/haerin_360/view_135.png?v=h360",
+    "180": "/live2d/haerin_360/view_180.png?v=h360",
+    "225": "/live2d/haerin_360/view_225.png?v=h360",
+    "270": "/live2d/haerin_360/view_270.png?v=h360",
+    "315": "/live2d/haerin_360/view_315.png?v=h360"
+  },
+  "rig": {
+    "width": 768,
+    "height": 1152,
+    "aspect": 0.66667,
+    "fullBody": true,
+    "faceCx": 0.5,
+    "faceW": 0.17448,
+    "headTopV": 0.05556,
+    "eyeL": {
+      "u": 0.45833,
+      "v": 0.19444,
+      "rx": 0.02478,
+      "ry": 0.00872
+    },
+    "eyeR": {
+      "u": 0.54297,
+      "v": 0.19444,
+      "rx": 0.02478,
+      "ry": 0.00872
+    },
+    "mouth": {
+      "u": 0.5,
+      "v": 0.25608,
+      "rx": 0.02181,
+      "ry": 0.00651
+    },
+    "chinV": 0.28125,
+    "neckV": 0.30208,
+    "shoulderV": 0.34635,
+    "skinRGB": [
+      0.898,
+      0.7431,
+      0.7098
+    ],
+    "lipRGB": [
+      0.7804,
+      0.4118,
+      0.3922
+    ]
+  }
+}

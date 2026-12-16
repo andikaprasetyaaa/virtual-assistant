@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type {
   AvatarAnimation,
   AvatarEmotion,
@@ -6,17 +7,18 @@ import type {
   LipSyncFrame,
 } from '../types/assistant';
 
-export type HaerinStyleId = 'haerin_star' | 'haerin_beanie' | 'haerin_chic' | 'haerin_cozy';
+export type HaerinStyleId = 'haerin_360';
 
-export type StudioLightMode = 'studio' | 'daylight' | 'sunset';
+export type StudioLightMode = 'morning' | 'golden' | 'twilight' | 'moonlit';
 
 export const STUDIO_LIGHT_MODES: Array<{
   id: StudioLightMode;
   label: string;
 }> = [
-  { id: 'studio', label: 'Studio Light' },
-  { id: 'daylight', label: 'Daylight' },
-  { id: 'sunset', label: 'Golden Hour' },
+  { id: 'morning', label: 'Morning Sun' },
+  { id: 'golden', label: 'Golden Hour' },
+  { id: 'twilight', label: 'Twilight' },
+  { id: 'moonlit', label: 'Moonlit' },
 ];
 
 export type InteractivePoseId =
@@ -39,36 +41,12 @@ export interface HaerinStyleMeta {
 
 export const HAERIN_STYLES: HaerinStyleMeta[] = [
   {
-    id: 'haerin_star',
-    name: 'Haerin Star Knit',
-    subtitle: 'Anime Live2D · Long Jet-Black Hair · Wispy Bangs · Star Knit',
-    rigUrl: '/live2d/haerin_star/rig.json?v=l2d1',
-    thumbUrl: '/live2d/haerin_star/thumb.jpg?v=l2d1',
-    accent: '#a78bfa',
-  },
-  {
-    id: 'haerin_beanie',
-    name: 'Haerin Pink Beanie',
-    subtitle: 'Anime Live2D · Pink Beanie · Chestnut Twin-Tails · Flower Choker',
-    rigUrl: '/live2d/haerin_beanie/rig.json?v=l2d1',
-    thumbUrl: '/live2d/haerin_beanie/thumb.jpg?v=l2d1',
+    id: 'haerin_360',
+    name: 'Haerin Conservatory 360',
+    subtitle: '360° Interactive Live2D · Floral Conservatory · GLB Drop-In Ready',
+    rigUrl: '/live2d/haerin_360/rig.json?v=h360',
+    thumbUrl: '/live2d/haerin_360/thumb.jpg?v=h360',
     accent: '#f472b6',
-  },
-  {
-    id: 'haerin_chic',
-    name: 'Haerin Parted Chic',
-    subtitle: 'Anime Live2D · Center-Parted Black Hair · Cream Tweed Cardigan',
-    rigUrl: '/live2d/haerin_chic/rig.json?v=l2d1',
-    thumbUrl: '/live2d/haerin_chic/thumb.jpg?v=l2d1',
-    accent: '#38bdf8',
-  },
-  {
-    id: 'haerin_cozy',
-    name: 'Haerin Cozy Knit',
-    subtitle: 'Anime Live2D · Curtain Bangs · Crescent Pendant · Cable Cardigan',
-    rigUrl: '/live2d/haerin_cozy/rig.json?v=l2d1',
-    thumbUrl: '/live2d/haerin_cozy/thumb.jpg?v=l2d1',
-    accent: '#fbbf24',
   },
 ];
 
@@ -81,9 +59,11 @@ export const INTERACTIVE_POSES: Array<{
   { id: 'headpat', label: 'Headpat' },
   { id: 'model', label: 'Charm' },
   { id: 'shoot', label: 'Wink' },
-  { id: 'spin', label: '2.5D Sway' },
+  { id: 'spin', label: '360° Spin' },
   { id: 'dance', label: 'Dance' },
 ];
+
+const VIEW_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315] as const;
 
 interface EyeLandmark {
   u: number;
@@ -118,14 +98,13 @@ interface RigFileJson {
   characterUrl: string;
   depthUrl: string;
   thumbUrl: string;
+  backgroundUrl?: string;
+  views?: Record<string, string>;
   rig: RigSpec;
 }
 
 interface EmotionPalette {
   rim: number;
-  skyTop: number;
-  skyMid: number;
-  skyBot: number;
   smile: number;
   blush: number;
   browSkeptical: number;
@@ -139,27 +118,21 @@ interface EmotionPalette {
 
 const EMOTION_PALETTE: Record<AvatarEmotion, EmotionPalette> = {
   neutral: {
-    rim: 0x9db4ff,
-    skyTop: 0x101528,
-    skyMid: 0x1c2544,
-    skyBot: 0x0d101f,
-    smile: 0.12,
-    blush: 0.04,
+    rim: 0xf7efe4,
+    smile: 0.14,
+    blush: 0.03,
     browSkeptical: 0,
     browUp: 0.04,
     browConcern: 0,
-    eyeSmile: 0.05,
+    eyeSmile: 0.06,
     eyeOpen: 0.14,
     mouthAutoOpen: 0,
     mouthAutoWidth: 0.5,
   },
   warm: {
-    rim: 0xc59eff,
-    skyTop: 0x15142b,
-    skyMid: 0x26214c,
-    skyBot: 0x101122,
+    rim: 0xffe4d6,
     smile: 0.42,
-    blush: 0.0,
+    blush: 0.06,
     browSkeptical: 0,
     browUp: 0.14,
     browConcern: 0,
@@ -169,43 +142,34 @@ const EMOTION_PALETTE: Record<AvatarEmotion, EmotionPalette> = {
     mouthAutoWidth: 0.65,
   },
   happy: {
-    rim: 0x7ce2ff,
-    skyTop: 0x111a34,
-    skyMid: 0x20355f,
-    skyBot: 0x0f1426,
-    smile: 0.88,
-    blush: 0.28,
+    rim: 0xffd1e6,
+    smile: 0.86,
+    blush: 0.26,
     browSkeptical: 0,
-    browUp: 0.36,
+    browUp: 0.34,
     browConcern: 0,
-    eyeSmile: 0.78,
-    eyeOpen: 0.30,
+    eyeSmile: 0.72,
+    eyeOpen: 0.28,
     mouthAutoOpen: 0.0,
     mouthAutoWidth: 0.85,
   },
   proud: {
-    rim: 0x6ee7b7,
-    skyTop: 0x0f1e2c,
-    skyMid: 0x1b394e,
-    skyBot: 0x0d1520,
-    smile: 0.72,
+    rim: 0xbef5db,
+    smile: 0.70,
     blush: 0.12,
     browSkeptical: 0,
-    browUp: 0.28,
+    browUp: 0.26,
     browConcern: 0,
-    eyeSmile: 0.56,
+    eyeSmile: 0.52,
     eyeOpen: 0.25,
     mouthAutoOpen: 0.0,
     mouthAutoWidth: 0.8,
   },
   thinking: {
-    rim: 0x8b98ff,
-    skyTop: 0x11132b,
-    skyMid: 0x212454,
-    skyBot: 0x0c0e1e,
-    smile: -0.14,
+    rim: 0xc2c8ff,
+    smile: -0.10,
     blush: 0.0,
-    browSkeptical: 0.42,
+    browSkeptical: 0.40,
     browUp: 0.08,
     browConcern: 0.18,
     eyeSmile: 0.0,
@@ -215,10 +179,7 @@ const EMOTION_PALETTE: Record<AvatarEmotion, EmotionPalette> = {
   },
   skeptical: {
     rim: 0xfcc968,
-    skyTop: 0x1d1626,
-    skyMid: 0x35253f,
-    skyBot: 0x14101c,
-    smile: -0.26,
+    smile: -0.24,
     blush: 0.0,
     browSkeptical: 1.0,
     browUp: 0.0,
@@ -230,14 +191,11 @@ const EMOTION_PALETTE: Record<AvatarEmotion, EmotionPalette> = {
   },
   concerned: {
     rim: 0xfb86a0,
-    skyTop: 0x1f1426,
-    skyMid: 0x39213c,
-    skyBot: 0x140e1a,
-    smile: -0.32,
+    smile: -0.28,
     blush: 0.05,
     browSkeptical: 0.12,
     browUp: 0.18,
-    browConcern: 0.95,
+    browConcern: 0.92,
     eyeSmile: 0.0,
     eyeOpen: 0.22,
     mouthAutoOpen: 0.06,
@@ -245,88 +203,109 @@ const EMOTION_PALETTE: Record<AvatarEmotion, EmotionPalette> = {
   },
   surprised: {
     rim: 0xf094fc,
-    skyTop: 0x1b1533,
-    skyMid: 0x33245a,
-    skyBot: 0x120f24,
     smile: 0.08,
-    blush: 0.22,
+    blush: 0.20,
     browSkeptical: 0,
-    browUp: 0.95,
+    browUp: 0.90,
     browConcern: 0,
     eyeSmile: 0.0,
     eyeOpen: 0.92,
-    mouthAutoOpen: 0.40,
+    mouthAutoOpen: 0.38,
     mouthAutoWidth: 0.18,
   },
 };
 
-interface StudioLightConfig {
-  skyTop: number;
-  skyMid: number;
-  skyBot: number;
-  auraColor: number;
-  auraStrength: number;
+interface ConservatoryLightConfig {
+  bgTint: number;
+  bgExposure: number;
+  shadowTint: number;
+  sunColor: number;
   beamStrength: number;
+  vignetteStrength: number;
+  ambientTint: number;
   keyColor: number;
   keyStrength: number;
   rimColor: number;
   rimStrength: number;
-  haloOpacity: number;
-  starColor: number;
-  starOpacity: number;
+  petalOpacity: number;
+  fireflyOpacity: number;
+  petalColor: number;
+  fireflyColor: number;
 }
 
-const STUDIO_LIGHTS: Record<StudioLightMode, StudioLightConfig> = {
-  studio: {
-    skyTop: 0x202348,
-    skyMid: 0x353268,
-    skyBot: 0x181b36,
-    auraColor: 0xd8c8ff,
-    auraStrength: 0.44,
-    beamStrength: 0.24,
-    keyColor: 0xfff8f2,
+const CONSERVATORY_LIGHTS: Record<StudioLightMode, ConservatoryLightConfig> = {
+  morning: {
+    bgTint: 0xffffff,
+    bgExposure: 1.03,
+    shadowTint: 0xd4e2f8,
+    sunColor: 0xfff8ea,
+    beamStrength: 0.22,
+    vignetteStrength: 0.07,
+    ambientTint: 0xffffff,
+    keyColor: 0xfffaf2,
     keyStrength: 0.08,
-    rimColor: 0xdac8ff,
-    rimStrength: 0.42,
-    haloOpacity: 0.48,
-    starColor: 0xf4edff,
-    starOpacity: 0.78,
+    rimColor: 0xfff2d6,
+    rimStrength: 0.16,
+    petalOpacity: 0.78,
+    fireflyOpacity: 0.12,
+    petalColor: 0xffd7e7,
+    fireflyColor: 0xfff8dc,
   },
-  daylight: {
-    skyTop: 0x7ea6e3,
-    skyMid: 0xc2b5f2,
-    skyBot: 0xa5c0eb,
-    auraColor: 0xfffaf2,
-    auraStrength: 0.26,
-    beamStrength: 0.18,
-    keyColor: 0xfffcf6,
-    keyStrength: 0.09,
-    rimColor: 0xffffff,
-    rimStrength: 0.44,
-    haloOpacity: 0.46,
-    starColor: 0xffffff,
-    starOpacity: 0.72,
+  golden: {
+    bgTint: 0xffcf99,
+    bgExposure: 0.95,
+    shadowTint: 0x6b3556,
+    sunColor: 0xffbd73,
+    beamStrength: 0.42,
+    vignetteStrength: 0.16,
+    ambientTint: 0xffebd6,
+    keyColor: 0xffdcb8,
+    keyStrength: 0.14,
+    rimColor: 0xf4a868,
+    rimStrength: 0.30,
+    petalOpacity: 0.66,
+    fireflyOpacity: 0.38,
+    petalColor: 0xffcca6,
+    fireflyColor: 0xffdf9e,
   },
-  sunset: {
-    skyTop: 0x3a204a,
-    skyMid: 0x7a4468,
-    skyBot: 0x241736,
-    auraColor: 0xffd2a8,
-    auraStrength: 0.48,
-    beamStrength: 0.30,
-    keyColor: 0xffe8d6,
-    keyStrength: 0.10,
-    rimColor: 0xffc79e,
-    rimStrength: 0.48,
-    haloOpacity: 0.46,
-    starColor: 0xffe4c4,
-    starOpacity: 0.80,
+  twilight: {
+    bgTint: 0xb8a3f0,
+    bgExposure: 0.78,
+    shadowTint: 0x2d2458,
+    sunColor: 0xd9baff,
+    beamStrength: 0.22,
+    vignetteStrength: 0.24,
+    ambientTint: 0xf4eaff,
+    keyColor: 0xf6ebff,
+    keyStrength: 0.13,
+    rimColor: 0x9f84db,
+    rimStrength: 0.26,
+    petalOpacity: 0.24,
+    fireflyOpacity: 0.74,
+    petalColor: 0xe6c8ff,
+    fireflyColor: 0xf0ccff,
+  },
+  moonlit: {
+    bgTint: 0x627ab8,
+    bgExposure: 0.56,
+    shadowTint: 0x0c1430,
+    sunColor: 0x9ec4ff,
+    beamStrength: 0.24,
+    vignetteStrength: 0.36,
+    ambientTint: 0xdde5f8,
+    keyColor: 0xf6f6ff,
+    keyStrength: 0.18,
+    rimColor: 0x6989c9,
+    rimStrength: 0.26,
+    petalOpacity: 0.0,
+    fireflyOpacity: 0.92,
+    petalColor: 0xc2d8ff,
+    fireflyColor: 0xbfdfff,
   },
 };
 
 function smooth01(x: number): number {
   const c = Math.max(0, Math.min(1, x));
-  // C2 quintic smoothstep: zero velocity & zero acceleration at both ends (liquid silk!)
   return c * c * c * (c * (c * 6 - 15) + 10);
 }
 
@@ -335,6 +314,12 @@ function poseEnvelope(u: number, fadeIn = 0.22, fadeOut = 0.26): number {
   if (u < fadeIn) return smooth01(u / fadeIn);
   if (u > 1 - fadeOut) return smooth01((1 - u) / fadeOut);
   return 1;
+}
+
+function shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number {
+  let d = ((toDeg - fromDeg + 180) % 360 + 360) % 360 - 180;
+  if (d < -180) d += 360;
+  return d;
 }
 
 const LIVE2D_VERTEX_SHADER = /* glsl */ `
@@ -359,94 +344,93 @@ const LIVE2D_VERTEX_SHADER = /* glsl */ `
   uniform float uArmSwayL;
   uniform float uArmSwayR;
   uniform float uShoulderLift;
+  uniform float uFaceRigWeight;
 
   varying vec2 vUv;
   varying float vDepth;
 
   void main() {
     vUv = uv;
-    // Standard image coordinates: vImg = 0 at TOP, 1 at BOTTOM
     float vImg = 1.0 - uv.y;
     float depth = texture2D(uDepthMap, uv).r;
     vDepth = depth;
 
     vec3 pos = position;
 
-    // 1) Silky Live2D Breathing, Gentle Chest/Shoulder Rise & Waist-Pivoted Body Lean (anchored cleanly at hips!)
+    // 1) Silky Breathing, Gentle Chest/Shoulder Rise & Waist-Pivoted Body Sway
     float bodyZone = smoothstep(uNeckV - 0.04, uShoulderV + 0.06, vImg);
     float hipAnchor = smoothstep(0.98, 0.36, vImg);
     float shoulderBand = smoothstep(uNeckV + 0.02, uShoulderV + 0.04, vImg) * (1.0 - smoothstep(uShoulderV + 0.24, uShoulderV + 0.44, vImg));
-    pos.y += uBreath * 0.012 * bodyZone * hipAnchor + uBodyBounce * 0.024 + uShoulderLift * 0.011 * shoulderBand;
-    pos.x += (uv.x - uFaceCx) * uBreath * 0.014 * bodyZone * hipAnchor;
+    pos.y += uBreath * 0.011 * bodyZone * hipAnchor + uBodyBounce * 0.022 + uShoulderLift * 0.010 * shoulderBand;
+    pos.x += (uv.x - uFaceCx) * uBreath * 0.012 * bodyZone * hipAnchor;
 
-    // 1b) Articulated Natural Human Shoulder, Upper-Arm & Forearm/Hand Gesture Rig
-    // Strictly masked BELOW shoulder line & OUTSIDE neck/torso core so face & collar stay 100% undistorted!
+    // 1b) Articulated Shoulder & Arm/Hand Gesture Rig (modulated gently when orbited near 0 deg)
+    float armRig = mix(0.22, 1.0, uFaceRigWeight);
     float armVert = smoothstep(uShoulderV - 0.01, uShoulderV + 0.085, vImg);
     float forearmArc = smoothstep(uShoulderV + 0.05, min(0.96, uShoulderV + 0.32), vImg);
-    float leftArmMask = smoothstep(uFaceCx - uFaceW * 0.44, uFaceCx - uFaceW * 0.88, uv.x) * armVert;
-    float rightArmMask = smoothstep(uFaceCx + uFaceW * 0.44, uFaceCx + uFaceW * 0.88, uv.x) * armVert;
+    float leftArmMask = smoothstep(uFaceCx - uFaceW * 0.56, uFaceCx - uFaceW * 1.02, uv.x) * armVert * armRig;
+    float rightArmMask = smoothstep(uFaceCx + uFaceW * 0.56, uFaceCx + uFaceW * 1.02, uv.x) * armVert * armRig;
 
     if (leftArmMask > 0.001) {
-      vec2 shPivotL = vec2((uFaceCx - uFaceW * 0.68 - 0.5) * 2.0 * uAspect, (0.5 - (uShoulderV + 0.03)) * 2.0);
-      float angL = uArmLiftL * 0.085 * leftArmMask;
+      vec2 shPivotL = vec2((uFaceCx - uFaceW * 0.72 - 0.5) * 2.0 * uAspect, (0.5 - (uShoulderV + 0.03)) * 2.0);
+      float angL = uArmLiftL * 0.078 * leftArmMask;
       vec2 aRelL = pos.xy - shPivotL;
       float cAL = cos(angL);
       float sAL = sin(angL);
       vec2 rotL = shPivotL + vec2(aRelL.x * cAL - aRelL.y * sAL, aRelL.x * sAL + aRelL.y * cAL);
       pos.xy = mix(pos.xy, rotL, leftArmMask);
-      pos.x += (uArmSwayL * 0.024 - uArmLiftL * 0.010) * leftArmMask * (0.35 + 0.65 * forearmArc);
-      pos.y += uArmLiftL * 0.028 * leftArmMask * (0.30 + 0.70 * forearmArc);
+      pos.x += (uArmSwayL * 0.020 - uArmLiftL * 0.009) * leftArmMask * (0.35 + 0.65 * forearmArc);
+      pos.y += uArmLiftL * 0.024 * leftArmMask * (0.30 + 0.70 * forearmArc);
     }
 
     if (rightArmMask > 0.001) {
-      vec2 shPivotR = vec2((uFaceCx + uFaceW * 0.68 - 0.5) * 2.0 * uAspect, (0.5 - (uShoulderV + 0.03)) * 2.0);
-      float angR = -uArmLiftR * 0.085 * rightArmMask;
+      vec2 shPivotR = vec2((uFaceCx + uFaceW * 0.72 - 0.5) * 2.0 * uAspect, (0.5 - (uShoulderV + 0.03)) * 2.0);
+      float angR = -uArmLiftR * 0.078 * rightArmMask;
       vec2 aRelR = pos.xy - shPivotR;
       float cAR = cos(angR);
       float sAR = sin(angR);
       vec2 rotR = shPivotR + vec2(aRelR.x * cAR - aRelR.y * sAR, aRelR.x * sAR + aRelR.y * cAR);
       pos.xy = mix(pos.xy, rotR, rightArmMask);
-      pos.x += (uArmSwayR * 0.024 + uArmLiftR * 0.010) * rightArmMask * (0.35 + 0.65 * forearmArc);
-      pos.y += uArmLiftR * 0.028 * rightArmMask * (0.30 + 0.70 * forearmArc);
+      pos.x += (uArmSwayR * 0.020 + uArmLiftR * 0.009) * rightArmMask * (0.35 + 0.65 * forearmArc);
+      pos.y += uArmLiftR * 0.024 * rightArmMask * (0.30 + 0.70 * forearmArc);
     }
 
-    // Fluid upper-body sway + subtle natural shoulder rock around waist pivot
+    // Fluid upper-body sway around waist pivot
     float swayPivot = clamp((0.92 - vImg) / 0.82, 0.0, 1.0);
-    float leanAngle = uBodySway * 0.028 * swayPivot;
+    float leanAngle = uBodySway * 0.025 * swayPivot;
     vec2 waistPivot = vec2((uFaceCx - 0.5) * 2.0 * uAspect, -0.82);
     vec2 wRel = pos.xy - waistPivot;
     float cL = cos(leanAngle);
     float sL = sin(leanAngle);
     pos.xy = waistPivot + vec2(wRel.x * cL - wRel.y * sL, wRel.x * sL + wRel.y * cL);
-    pos.x += uBodySway * 0.022 * swayPivot;
-    pos.y -= abs(uBodySway) * 0.005 * swayPivot;
+    pos.x += uBodySway * 0.018 * swayPivot;
+    pos.y -= abs(uBodySway) * 0.004 * swayPivot;
 
-    // 2) Independent Live2D Head Pivot around exact Neck joint (smooth roll, nod & 2.5D turn!)
-    float headMask = 1.0 - smoothstep(uNeckV - 0.05, uNeckV + 0.04, vImg);
+    // 2) Independent Live2D Head Pivot around exact Neck joint
+    float headMask = 1.0 - smoothstep(uNeckV - 0.04, uNeckV + 0.04, vImg);
     vec2 neckPivot = vec2((uFaceCx - 0.5) * 2.0 * uAspect, (0.5 - uNeckV) * 2.0);
     vec2 pRel = pos.xy - neckPivot;
-    float cR = cos(uHeadRoll * headMask);
-    float sR = sin(uHeadRoll * headMask);
+    float effRoll = uHeadRoll * mix(0.28, 1.0, uFaceRigWeight);
+    float cR = cos(effRoll * headMask);
+    float sR = sin(effRoll * headMask);
     vec2 rotated = vec2(pRel.x * cR - pRel.y * sR, pRel.x * sR + pRel.y * cR);
     pos.xy = mix(pos.xy, rotated + neckPivot, headMask);
+    pos.y += uHeadPitch * 0.024 * headMask;
 
-    // Subtle vertical nod
-    pos.y += uHeadPitch * 0.028 * headMask;
-
-    // 3) Clean Rigid-Face 2.5D Parallax (keeps eyes, nose & chin 100% undistorted when dragged!)
+    // 3) Clean Rigid-Face 2.5D Parallax
     float relDepth = (depth - 0.50);
     pos.z += depth * 0.035;
-    pos.x += uHeadYaw * (0.012 * relDepth * (0.35 + 0.65 * headMask) + 0.018 * headMask);
-    pos.y += uHeadPitch * (0.009 * relDepth * (0.35 + 0.65 * headMask));
+    pos.x += uHeadYaw * (0.010 * relDepth * (0.35 + 0.65 * headMask) + 0.015 * headMask);
+    pos.y += uHeadPitch * (0.008 * relDepth * (0.35 + 0.65 * headMask));
 
-    // 4) Live Spring-Damped Flowing Hair Physics (twin-tails, long black locks & waves!)
+    // 4) Spring-Damped Flowing Long Black Hair Physics
     float distFromFaceX = abs(uv.x - uFaceCx);
-    float isOuterHair = smoothstep(uFaceW * 0.42, uFaceW * 0.85, distFromFaceX);
-    float hairVert = smoothstep(uHeadTopV + 0.03, uNeckV + 0.14, vImg) * (1.0 - smoothstep(0.68, 0.92, vImg));
+    float isOuterHair = smoothstep(uFaceW * 0.45, uFaceW * 0.90, distFromFaceX);
+    float hairVert = smoothstep(uHeadTopV + 0.03, uNeckV + 0.14, vImg) * (1.0 - smoothstep(0.66, 0.90, vImg));
     float hairMask = isOuterHair * hairVert;
-    float wave = sin(uTime * 2.1 + vImg * 9.0 + uv.x * 4.0) * 0.0045;
-    pos.x += (uHairSwingX * 0.055 + wave) * hairMask;
-    pos.y += (uHairBounceY * 0.025 + cos(uTime * 1.7 + uv.x * 5.0) * 0.002) * hairMask;
+    float wave = sin(uTime * 2.0 + vImg * 8.5 + uv.x * 4.0) * 0.0038;
+    pos.x += (uHairSwingX * 0.045 + wave) * hairMask;
+    pos.y += (uHairBounceY * 0.020 + cos(uTime * 1.65 + uv.x * 5.0) * 0.0018) * hairMask;
 
     gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
   }
@@ -454,6 +438,11 @@ const LIVE2D_VERTEX_SHADER = /* glsl */ `
 
 const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uCharMap;
+  uniform sampler2D uCharMapB;
+  uniform float uViewBlend;
+  uniform float uViewShiftA;
+  uniform float uViewShiftB;
+  uniform float uFaceRigWeight;
   uniform vec2 uTexelSize;
   uniform float uAspect;
   uniform vec4 uEyeL;        // (u, vImg, rx, ry)
@@ -462,24 +451,25 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
   uniform float uFaceW;
   uniform vec3 uSkinRGB;
   uniform vec3 uLipRGB;
+  uniform vec3 uAmbientTint;
   uniform vec3 uRimColor;
   uniform vec3 uLightKeyColor;
   uniform float uLightKeyStrength;
   uniform float uRimStrength;
 
-  uniform vec2 uGaze;        // (-1..1, -1..1)
-  uniform float uBlinkL;     // 0..1
-  uniform float uBlinkR;     // 0..1
-  uniform float uHappyEyes;  // 0 or 1 (^ ^ closed smiling eyes — ONLY peak headpat!)
-  uniform float uEyeSmile;   // 0..1 (bright Duchenne Korean aegyo-sal lower-lid smile lift!)
-  uniform float uEyeOpen;    // 0..1 (bright alert eye-widen + dewy iris catchlight sparkle!)
-  uniform float uMouthOpen;  // 0..1 (VoxCPM2 lip-sync & bright laugh)
-  uniform float uMouthWidth; // 0..1 (vowel roundness/width)
-  uniform float uSmile;      // -0.35..1.0
-  uniform float uBlush;      // 0..1
-  uniform float uBrowSkep;   // 0..1
-  uniform float uBrowUp;     // 0..1
-  uniform float uBrowConcern;// 0..1 (empathetic /\ inner-brow worry)
+  uniform vec2 uGaze;
+  uniform float uBlinkL;
+  uniform float uBlinkR;
+  uniform float uHappyEyes;
+  uniform float uEyeSmile;
+  uniform float uEyeOpen;
+  uniform float uMouthOpen;
+  uniform float uMouthWidth;
+  uniform float uSmile;
+  uniform float uBlush;
+  uniform float uBrowSkep;
+  uniform float uBrowUp;
+  uniform float uBrowConcern;
   uniform float uTime;
 
   varying vec2 vUv;
@@ -489,12 +479,12 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
     return vec2(pImg.x, 1.0 - pImg.y);
   }
 
-  // Evaluate single Live2D eye: crisp iris gaze + bright alert aegyo-sal eye-smile + zero-haze blink / wink / happy (^ ^)
   void applyEye(
     inout vec2 pImg,
     vec4 eye,
     float blink,
     float happy,
+    float rigW,
     float sideSign,
     out float lidCover,
     out float lashLine,
@@ -502,223 +492,205 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
     out float sparkleBoost,
     out vec3 lidSkin
   ) {
-    // True almond eye opening center & radii (strictly inside face temples — never hits side hair or brows!)
-    vec2 eyeCtr = vec2(eye.x, eye.y + eye.w * 0.40);
-    vec2 eyeRad = vec2(eye.z * 1.18, eye.w * 1.52);
-    vec2 aRel = (pImg - eyeCtr) / eyeRad; // x,y in roughly -1..1 across exact almond socket
-    float rAlmond = length(aRel * vec2(0.96, 0.98));
-
-    float effBlink = max(blink, happy);
-    float awakeFactor = 1.0 - smoothstep(0.05, 0.55, effBlink);
-
-    // 1) Crisp, Ultra-Gentle Iris-Only 60 FPS Gaze Tracking (NEVER stretches eyelids or squashes irises!)
-    vec2 irisRel = (pImg - vec2(eye.x, eye.y + eye.w * 0.28)) / vec2(eye.z * 0.62, eye.w * 0.82);
-    float gazeEnv = exp(-dot(irisRel, irisRel) * 2.4) * awakeFactor;
-    pImg.x -= uGaze.x * eye.z * 0.16 * gazeEnv;
-    pImg.y += uGaze.y * eye.w * 0.14 * gazeEnv;
-
-    // 2) Dewy Soft Starlight Catchlight Twinkle inside upper-inner iris (100% pure undistorted eyes!)
-    sparkleBoost = 0.0;
-    if (awakeFactor > 0.5 && rAlmond < 1.0) {
-      vec2 specPos = vec2(-0.18 + uGaze.x * 0.12, -0.18 - uGaze.y * 0.10);
-      vec2 dSpec = (irisRel - specPos) / vec2(0.20, 0.24);
-      float twinkle = 0.80 + 0.20 * sin(uTime * 3.2 + sideSign * 0.6);
-      sparkleBoost = exp(-dot(dSpec, dSpec) * 4.2) * (0.20 + uEyeOpen * 0.28 + uEyeSmile * 0.20) * twinkle * awakeFactor;
-    }
-
     lidCover = 0.0;
     lashLine = 0.0;
     creaseLine = 0.0;
+    sparkleBoost = 0.0;
     lidSkin = uSkinRGB;
+    if (rigW < 0.02) return;
 
-    // Strictly gate lid veil above 0.04 so open eyes stay 100.00% crystal-sharp with ZERO haze!
-    if (effBlink > 0.04 && rAlmond < 1.38) {
-      // Sample smooth cheek & bridge skin strictly inside inner-mid cheek (never picks up outer sparkle dots or side hair!)
-      float clampedX = eyeCtr.x + clamp(aRel.x, -0.35, 0.35) * eyeRad.x;
-      vec3 sBotC = texture2D(uCharMap, toGlUv(vec2(clampedX, eyeCtr.y + eyeRad.y * 1.16))).rgb;
-      vec3 sBotL = texture2D(uCharMap, toGlUv(vec2(eyeCtr.x - eyeRad.x * 0.28, eyeCtr.y + eyeRad.y * 1.18))).rgb;
-      vec3 sBotR = texture2D(uCharMap, toGlUv(vec2(eyeCtr.x + eyeRad.x * 0.28, eyeCtr.y + eyeRad.y * 1.18))).rgb;
-      vec3 sBridge = texture2D(uCharMap, toGlUv(vec2(mix(eyeCtr.x, 0.5, 0.56), eyeCtr.y + eyeRad.y * 0.12))).rgb;
-      vec3 botMatched = 0.5 * sBotC + 0.25 * sBotL + 0.25 * sBotR;
-      float vGrad = clamp(aRel.y * 0.5 + 0.5, 0.0, 1.0);
-      vec3 topTint = mix(sBridge, botMatched, 0.35) * vec3(0.985, 0.945, 0.935);
-      lidSkin = mix(topTint, botMatched, smoothstep(0.08, 0.92, vGrad));
+    vec2 eyeCtr = vec2(eye.x, eye.y + eye.w * 0.16);
+    vec2 eyeRad = vec2(eye.z * 1.24, eye.w * 1.24);
+    vec2 aRel = (pImg - eyeCtr) / eyeRad;
+    float rAlmond = length(aRel * vec2(0.95, 1.0));
 
-      // Wide, ultra-soft feathered almond cover (100% hides original upper+lower lashes with ZERO puffy rim!)
-      float almondMask = 1.0 - smoothstep(0.76, 1.18, rAlmond);
+    float effBlink = max(blink, happy) * rigW;
+    float awakeFactor = 1.0 - smoothstep(0.05, 0.55, effBlink);
 
-      // Blink curves gently downward with subtle Korean upturned cat-eye outer wing (︶)
-      float blinkArcY = 0.18 + 0.14 * (1.0 - aRel.x * aRel.x) - 0.14 * sideSign * aRel.x;
-      // Happy crescent sits NATURALLY centered right in the middle of the eye socket (NOT high up by bangs!)
-      float happyArcY = 0.02 + 0.44 * (aRel.x * aRel.x) - 0.06 * sideSign * aRel.x;
+    // 1) Crisp, Ultra-Gentle Iris-Only 60 FPS Gaze Tracking
+    vec2 irisRel = (pImg - vec2(eye.x, eye.y + eye.w * 0.14)) / vec2(eye.z * 0.60, eye.w * 0.80);
+    float gazeEnv = exp(-dot(irisRel, irisRel) * 2.5) * awakeFactor * rigW;
+    pImg.x -= uGaze.x * eye.z * 0.15 * gazeEnv;
+    pImg.y += uGaze.y * eye.w * 0.13 * gazeEnv;
+
+    // 2) Subtle luminous iris catchlight twinkle
+    if (awakeFactor > 0.5 && rAlmond < 1.0) {
+      vec2 specPos = vec2(-0.18 + uGaze.x * 0.11, -0.18 - uGaze.y * 0.09);
+      vec2 dSpec = (irisRel - specPos) / vec2(0.20, 0.24);
+      float twinkle = 0.82 + 0.18 * sin(uTime * 3.1 + sideSign * 0.6);
+      sparkleBoost = exp(-dot(dSpec, dSpec) * 4.4) * (0.16 + uEyeOpen * 0.24 + uEyeSmile * 0.16) * twinkle * awakeFactor * rigW;
+    }
+
+    // 3) Hair-Free Under-Eye + Nose-Bridge Skin Sampling (zero dark bangs contamination, zero oval seam!)
+    if (effBlink > 0.04 && rAlmond < 1.22) {
+      vec3 sBotC = texture2D(uCharMap, toGlUv(vec2(eyeCtr.x, eyeCtr.y + eyeRad.y * 1.18))).rgb;
+      vec3 sIn   = texture2D(uCharMap, toGlUv(vec2(mix(eyeCtr.x, 0.5, 0.62), eyeCtr.y + eyeRad.y * 0.45))).rgb;
+      vec3 baseSkin = mix(sBotC, sIn, 0.35);
+      lidSkin = mix(baseSkin * vec3(0.96, 0.92, 0.91), baseSkin, smoothstep(-0.8, 0.85, aRel.y));
+
+      float almondMask = 1.0 - smoothstep(0.55, 1.08, rAlmond);
+      float blinkArcY = 0.16 + 0.12 * (1.0 - aRel.x * aRel.x) - 0.11 * sideSign * aRel.x;
+      float happyArcY = -0.22 + 0.56 * (aRel.x * aRel.x) - 0.05 * sideSign * aRel.x;
       float targetArcY = mix(blinkArcY, happyArcY, happy);
 
-      float curtainY = mix(-1.05, 1.15, effBlink) + 0.10 * (1.0 - aRel.x * aRel.x);
+      float curtainY = mix(-1.05, 1.12, effBlink) + 0.10 * (1.0 - aRel.x * aRel.x);
       float curtainCover = 1.0 - smoothstep(curtainY - 0.16, curtainY + 0.12, aRel.y);
       float fullVeil = smoothstep(0.46, 0.88, effBlink);
       lidCover = clamp(almondMask * max(curtainCover, fullVeil) * smoothstep(0.04, 0.18, effBlink), 0.0, 1.0);
 
       if (effBlink < 0.88 && aRel.y > curtainY - 0.1 && almondMask > 0.05) {
-        pImg.y -= (effBlink * 0.24) * eyeRad.y * almondMask * (1.0 - fullVeil);
+        pImg.y -= (effBlink * 0.20) * eyeRad.y * almondMask * (1.0 - fullVeil);
       }
 
       float activeArcY = mix(min(curtainY, blinkArcY), targetArcY, smoothstep(0.45, 0.88, effBlink));
       float distArc = abs(aRel.y - activeArcY);
-      // Graceful tapered anime Korean lash: thicker in upper arch, razor-fine tapered points at both ends + subtle wing!
-      float endTaper = 1.0 - smoothstep(0.55, 0.94, abs(aRel.x));
-      float wingBoost = 1.0 + 0.24 * clamp(sideSign * aRel.x, 0.0, 1.0);
-      float thick = mix(0.082, 0.112, happy) * (0.35 + 0.65 * endTaper) * wingBoost;
-      float horizSpan = 1.0 - smoothstep(0.74, 0.96, abs(aRel.x));
+      float endTaper = 1.0 - smoothstep(0.58, 0.96, abs(aRel.x));
+      float wingBoost = 1.0 + 0.22 * clamp(sideSign * aRel.x, 0.0, 1.0);
+      float thick = mix(0.058, 0.082, happy) * (0.36 + 0.64 * endTaper) * wingBoost;
+      float horizSpan = 1.0 - smoothstep(0.76, 0.98, abs(aRel.x));
       float stroke = (1.0 - smoothstep(thick * 0.35, thick * 1.15, distArc)) * horizSpan;
-      lashLine = clamp(stroke * smoothstep(0.22, 0.65, effBlink), 0.0, 1.0);
+      lashLine = clamp(stroke * smoothstep(0.24, 0.68, effBlink), 0.0, 1.0);
 
-      // Subtle delicate warm lid crease slightly above closed lash (gives authentic hand-drawn anime depth!)
-      float creaseOff = mix(-0.34, -0.26, happy);
+      float creaseOff = mix(-0.32, -0.24, happy);
       float creaseDist = abs(aRel.y - (activeArcY + creaseOff));
       float creaseSpan = 1.0 - smoothstep(0.38, 0.72, abs(aRel.x));
-      creaseLine = (1.0 - smoothstep(0.02, 0.065, creaseDist)) * creaseSpan * smoothstep(0.5, 0.92, effBlink) * mix(0.18, 0.11, happy);
+      creaseLine = (1.0 - smoothstep(0.02, 0.060, creaseDist)) * creaseSpan * smoothstep(0.5, 0.92, effBlink) * mix(0.14, 0.09, happy);
     }
   }
 
   void main() {
-    // Work in top-down image space pImg = (u, 1.0 - v) to match calibrated rig.json directly!
     vec2 pImg = vec2(vUv.x, 1.0 - vUv.y);
+    float rigW = clamp(uFaceRigWeight, 0.0, 1.0);
 
-    // 1) Expressive Independent Inner/Outer Eyebrow Acting — strictly isolated ABOVE upper lashes!
-    vec2 browL = vec2(uEyeL.x, uEyeL.y - uEyeL.w * 2.15);
-    vec2 browR = vec2(uEyeR.x, uEyeR.y - uEyeR.w * 2.15);
-    vec2 dBL = (pImg - browL) / vec2(uEyeL.z * 1.42, uEyeL.w * 1.05);
-    vec2 dBR = (pImg - browR) / vec2(uEyeR.z * 1.42, uEyeR.w * 1.05);
-    // Hard-shield upper eyelid & eyelashes with a wide, kink-free ramp so bangs crossing the brow stay silky!
-    float aboveEyeL = 1.0 - smoothstep(uEyeL.y - uEyeL.w * 2.05, uEyeL.y - uEyeL.w * 1.15, pImg.y);
-    float aboveEyeR = 1.0 - smoothstep(uEyeR.y - uEyeR.w * 2.05, uEyeR.y - uEyeR.w * 1.15, pImg.y);
-    float envBL = exp(-dot(dBL, dBL) * 1.25) * aboveEyeL;
-    float envBR = exp(-dot(dBR, dBR) * 1.25) * aboveEyeR;
-    // Inner-brow tilt factor (+1 toward nose bridge, -1 toward outer temple) for empathetic /\ worry!
-    float innerTiltL = clamp(dBL.x * 0.75, -0.7, 0.9);
-    float innerTiltR = clamp(-dBR.x * 0.75, -0.7, 0.9);
-    // Moving sample UV DOWN (+y) lifts the painted eyebrow UP visually!
-    pImg.y += (uBrowUp * 0.48 - uBrowSkep * 0.42 + uBrowConcern * 0.70 * innerTiltL) * uEyeL.w * envBL;
-    pImg.y += (uBrowUp * 0.48 + uBrowSkep * 0.68 + uBrowConcern * 0.70 * innerTiltR) * uEyeR.w * envBR;
-
-    // 2) Live2D Eye Gaze + Bright Eye-Smile + Blink / Wink / Happy Crescent Evaluation
-    float lidL, lashL, creaseL, sparkL;
-    float lidR, lashR, creaseR, sparkR;
-    vec3 skinL, skinR;
-    applyEye(pImg, uEyeL, uBlinkL, uHappyEyes, -1.0, lidL, lashL, creaseL, sparkL, skinL);
-    applyEye(pImg, uEyeR, uBlinkR, uHappyEyes,  1.0, lidR, lashR, creaseR, sparkR, skinR);
-
-    // 3) Single-Mesh True Live2D Natural Smile & Seamless 5-Vowel Lip-Sync (ZERO split-lip bar or stray dots!)
-    vec2 mRel = (pImg - uMouth.xy) / uMouth.zw;
-    // Gentle organic smile corner lift — relaxes smoothly as jaw opens so corners stay seamlessly connected!
-    float openDamp = 1.0 - smoothstep(0.10, 0.75, uMouthOpen) * 0.65;
-    float cornerL = exp(-dot(mRel - vec2(-0.92, 0.02), mRel - vec2(-0.92, 0.02)) * 1.35);
-    float cornerR = exp(-dot(mRel - vec2( 0.92, 0.02), mRel - vec2( 0.92, 0.02)) * 1.35);
-    pImg.y += uSmile * openDamp * uMouth.w * 0.52 * (cornerL + cornerR);
-    float smileSpread = max(0.0, uSmile) * 0.06 * exp(-dot(mRel * vec2(0.6, 0.8), mRel * vec2(0.6, 0.8)));
-    pImg.x -= (pImg.x - uMouth.x) * smileSpread;
-
-    // Seamless Speech Mouth Opening: spans cleanly corner-to-corner with ZERO stray corner dots & ZERO dark bar!
+    float lidL = 0.0, lashL = 0.0, creaseL = 0.0, sparkL = 0.0;
+    float lidR = 0.0, lashR = 0.0, creaseR = 0.0, sparkR = 0.0;
+    vec3 skinL = uSkinRGB;
+    vec3 skinR = uSkinRGB;
     float mouthCavityMask = 0.0;
     vec3 mouthCavityColor = vec3(0.0);
-    if (uMouthOpen > 0.04) {
-      float openAmt = smoothstep(0.04, 1.0, uMouthOpen);
-      float wScale = 0.72 + uMouthWidth * 0.40;
-      float halfW = mix(0.62, 0.92 * wScale, smoothstep(0.05, 0.55, openAmt));
-      float halfH = openAmt * 1.14;
-      vec2 mPost = (pImg - uMouth.xy) / uMouth.zw;
-      vec2 oRel = vec2(mPost.x / max(0.24, halfW), (mPost.y - halfH * 0.22) / max(0.10, halfH));
-      float yShaped = oRel.y - 0.16 * oRel.x * oRel.x;
-      float cavityDist = length(vec2(oRel.x, yShaped));
 
-      // Smoothly pull lower lip & chin down while gently anchoring upper lip Cupid's bow above the opening
-      float lowerLipPull = smoothstep(-0.20, 0.85, mPost.y) * exp(-dot(mPost * vec2(0.54, 0.36), mPost * vec2(0.54, 0.36)));
-      float upperLipPull = smoothstep(0.20, -0.85, mPost.y) * exp(-dot(mPost * vec2(0.75, 0.75), mPost * vec2(0.75, 0.75)));
-      pImg.y -= openAmt * uMouth.w * 1.24 * lowerLipPull;
-      pImg.y += openAmt * uMouth.w * 0.24 * upperLipPull;
+    if (rigW > 0.02) {
+      // 1) Expressive Independent Inner/Outer Eyebrow Acting (softened so wispy bangs stay 100% natural!)
+      vec2 browL = vec2(uEyeL.x, uEyeL.y - uEyeL.w * 2.10);
+      vec2 browR = vec2(uEyeR.x, uEyeR.y - uEyeR.w * 2.10);
+      vec2 dBL = (pImg - browL) / vec2(uEyeL.z * 1.40, uEyeL.w * 1.05);
+      vec2 dBR = (pImg - browR) / vec2(uEyeR.z * 1.40, uEyeR.w * 1.05);
+      float aboveEyeL = 1.0 - smoothstep(uEyeL.y - uEyeL.w * 2.00, uEyeL.y - uEyeL.w * 1.15, pImg.y);
+      float aboveEyeR = 1.0 - smoothstep(uEyeR.y - uEyeR.w * 2.00, uEyeR.y - uEyeR.w * 1.15, pImg.y);
+      float envBL = exp(-dot(dBL, dBL) * 1.30) * aboveEyeL * rigW;
+      float envBR = exp(-dot(dBR, dBR) * 1.30) * aboveEyeR * rigW;
+      float innerTiltL = clamp(dBL.x * 0.75, -0.7, 0.9);
+      float innerTiltR = clamp(-dBR.x * 0.75, -0.7, 0.9);
+      pImg.y += (uBrowUp * 0.36 - uBrowSkep * 0.36 + uBrowConcern * 0.56 * innerTiltL) * uEyeL.w * envBL;
+      pImg.y += (uBrowUp * 0.36 + uBrowSkep * 0.58 + uBrowConcern * 0.56 * innerTiltR) * uEyeR.w * envBR;
 
-      if (cavityDist < 1.12) {
-        mouthCavityMask = (1.0 - smoothstep(0.72, 1.02, cavityDist)) * smoothstep(0.04, 0.22, uMouthOpen);
-        // Warm, soft soft coral-rose mouth interior (NOT harsh black/brown bar!)
-        vec3 roofCol = vec3(0.46, 0.16, 0.21);
-        vec3 midCol  = vec3(0.68, 0.28, 0.34);
-        vec3 tongueCol = vec3(0.92, 0.56, 0.60);
-        vec3 teethCol  = vec3(0.99, 0.96, 0.96);
+      // 2) Live2D Eye Gaze + Catchlight + Blink / Wink / Happy Crescent Evaluation
+      applyEye(pImg, uEyeL, uBlinkL, uHappyEyes, rigW, -1.0, lidL, lashL, creaseL, sparkL, skinL);
+      applyEye(pImg, uEyeR, uBlinkR, uHappyEyes, rigW,  1.0, lidR, lashR, creaseR, sparkR, skinR);
 
-        float vIn = clamp((yShaped + 1.0) * 0.5, 0.0, 1.0); // 0=top of opening, 1=bottom
-        vec3 col = mix(roofCol, midCol, smoothstep(0.18, 0.72, vIn));
-        // Soft curved pastel-rose tongue cushion
-        float tongueMask = 1.0 - smoothstep(0.38, 0.88, length(vec2(oRel.x * 0.92, (yShaped - 0.52) * 1.25)));
-        col = mix(col, tongueCol, tongueMask * 0.86);
-        // Delicate anime upper teeth strip cleanly visible even on small/medium speech openings!
-        float teethMask = (1.0 - smoothstep(0.06, 0.34, vIn)) * (1.0 - smoothstep(0.45, 0.82, abs(oRel.x))) * smoothstep(0.10, 0.32, uMouthOpen);
-        col = mix(col, teethCol, teethMask * 0.90);
-        // Blend opening perimeter softly into Haerin's natural coral-rose lip color
-        float rimBand = smoothstep(0.64, 0.96, cavityDist);
-        mouthCavityColor = mix(col, uLipRGB * 0.92, rimBand * 0.72);
+      // 3) Natural Closed Smile & 5-Vowel Lip-Sync Opening
+      vec2 mRel = (pImg - uMouth.xy) / uMouth.zw;
+      float openDamp = 1.0 - smoothstep(0.10, 0.75, uMouthOpen) * 0.65;
+      float cornerL = exp(-dot(mRel - vec2(-0.92, 0.02), mRel - vec2(-0.92, 0.02)) * 1.38);
+      float cornerR = exp(-dot(mRel - vec2( 0.92, 0.02), mRel - vec2( 0.92, 0.02)) * 1.38);
+      pImg.y += uSmile * rigW * openDamp * uMouth.w * 0.46 * (cornerL + cornerR);
+      float smileSpread = max(0.0, uSmile) * rigW * 0.05 * exp(-dot(mRel * vec2(0.6, 0.8), mRel * vec2(0.6, 0.8)));
+      pImg.x -= (pImg.x - uMouth.x) * smileSpread;
+
+      float effMouthOpen = uMouthOpen * rigW;
+      if (effMouthOpen > 0.04) {
+        float openAmt = smoothstep(0.04, 1.0, effMouthOpen);
+        float wScale = 0.70 + uMouthWidth * 0.38;
+        float halfW = mix(0.60, 0.88 * wScale, smoothstep(0.05, 0.55, openAmt));
+        float halfH = openAmt * 1.10;
+        vec2 mPost = (pImg - uMouth.xy) / uMouth.zw;
+        vec2 oRel = vec2(mPost.x / max(0.24, halfW), (mPost.y - halfH * 0.22) / max(0.10, halfH));
+        float yShaped = oRel.y - 0.15 * oRel.x * oRel.x;
+        float cavityDist = length(vec2(oRel.x, yShaped));
+
+        float lowerLipPull = smoothstep(-0.20, 0.85, mPost.y) * exp(-dot(mPost * vec2(0.55, 0.38), mPost * vec2(0.55, 0.38)));
+        float upperLipPull = smoothstep(0.20, -0.85, mPost.y) * exp(-dot(mPost * vec2(0.75, 0.75), mPost * vec2(0.75, 0.75)));
+        pImg.y -= openAmt * uMouth.w * 1.18 * lowerLipPull;
+        pImg.y += openAmt * uMouth.w * 0.20 * upperLipPull;
+
+        if (cavityDist < 1.12) {
+          mouthCavityMask = (1.0 - smoothstep(0.72, 1.02, cavityDist)) * smoothstep(0.04, 0.22, effMouthOpen);
+          vec3 roofCol = vec3(0.46, 0.16, 0.21);
+          vec3 midCol  = vec3(0.68, 0.28, 0.34);
+          vec3 tongueCol = vec3(0.91, 0.54, 0.58);
+          vec3 teethCol  = vec3(0.96, 0.91, 0.90);
+
+          float vIn = clamp((yShaped + 1.0) * 0.5, 0.0, 1.0);
+          vec3 col = mix(roofCol, midCol, smoothstep(0.18, 0.72, vIn));
+          float tongueMask = 1.0 - smoothstep(0.38, 0.88, length(vec2(oRel.x * 0.92, (yShaped - 0.52) * 1.25)));
+          col = mix(col, tongueCol, tongueMask * 0.84);
+          float teethMask = (1.0 - smoothstep(0.06, 0.34, vIn)) * (1.0 - smoothstep(0.45, 0.82, abs(oRel.x))) * smoothstep(0.10, 0.32, effMouthOpen);
+          col = mix(col, teethCol, teethMask * 0.88);
+          float rimBand = smoothstep(0.64, 0.96, cavityDist);
+          mouthCavityColor = mix(col, uLipRGB * 0.92, rimBand * 0.74);
+        }
       }
     }
 
-    // Sample master high-res Haerin texture (convert back to WebGL UV y = 1 - pImg.y)
-    vec2 sampleUv = vec2(pImg.x, 1.0 - pImg.y);
-    vec4 tex = texture2D(uCharMap, sampleUv);
-    if (tex.a < 0.01) discard;
+    // 4) Dual-View 360° Turntable Sampling (Premultiplied Alpha -> ZERO ghosting!)
+    vec2 uvA = vec2(clamp(pImg.x + uViewShiftA, 0.0, 1.0), clamp(1.0 - pImg.y, 0.0, 1.0));
+    vec4 texA = texture2D(uCharMap, uvA);
+    vec3 colA = texA.rgb;
 
-    vec3 col = tex.rgb;
-
-    // Crisp dewy anime iris catchlight sparkle (bright, awake, alive eyes!)
-    float sparkleTotal = clamp(sparkL + sparkR, 0.0, 1.0);
-    if (sparkleTotal > 0.01) {
-      col = mix(col, vec3(1.0, 0.99, 1.0), sparkleTotal * 0.65);
+    if (rigW > 0.02) {
+      float sparkleTotal = clamp(sparkL + sparkR, 0.0, 1.0);
+      if (sparkleTotal > 0.01) {
+        colA = mix(colA, vec3(1.0, 0.99, 1.0), sparkleTotal * 0.60);
+      }
+      if (lidL > 0.005) colA = mix(colA, skinL, lidL);
+      if (lidR > 0.005) colA = mix(colA, skinR, lidR);
+      float creaseTotal = max(creaseL, creaseR);
+      if (creaseTotal > 0.005) colA = mix(colA, vec3(0.56, 0.37, 0.35), creaseTotal);
+      float lashTotal = max(lashL, lashR);
+      if (lashTotal > 0.005) colA = mix(colA, vec3(0.14, 0.09, 0.10), lashTotal * 0.92);
+      if (mouthCavityMask > 0.005) colA = mix(colA, mouthCavityColor, mouthCavityMask);
+      if (uBlush > 0.01) {
+        vec2 chkL = vec2(uEyeL.x - uEyeL.z * 0.18, uEyeL.y + uEyeL.w * 2.55);
+        vec2 chkR = vec2(uEyeR.x + uEyeR.z * 0.18, uEyeR.y + uEyeR.w * 2.55);
+        vec2 dCL = (pImg - chkL) / vec2(uEyeL.z * 1.35, uEyeL.w * 1.35);
+        vec2 dCR = (pImg - chkR) / vec2(uEyeR.z * 1.35, uEyeR.w * 1.35);
+        float bMask = clamp(exp(-dot(dCL, dCL) * 1.45) + exp(-dot(dCR, dCR) * 1.45), 0.0, 1.0);
+        colA = mix(colA, vec3(0.99, 0.58, 0.64), bMask * uBlush * rigW * 0.14);
+      }
     }
 
-    // 4) Composite Seamless Skin-Matched Live2D Eyelids & Crisp Dark Korean Curved Lashes
-    if (lidL > 0.005) col = mix(col, skinL, lidL);
-    if (lidR > 0.005) col = mix(col, skinR, lidR);
-    float creaseTotal = max(creaseL, creaseR);
-    if (creaseTotal > 0.005) {
-      col = mix(col, vec3(0.58, 0.38, 0.36), creaseTotal);
-    }
-    float lashTotal = max(lashL, lashR);
-    if (lashTotal > 0.005) {
-      vec3 lashCol = vec3(0.13, 0.07, 0.09);
-      col = mix(col, lashCol, lashTotal * 0.94);
-    }
-
-    // 5) Composite Crisp Live2D Mouth Cavity
-    if (mouthCavityMask > 0.005) {
-      col = mix(col, mouthCavityColor, mouthCavityMask);
-    }
-
-    // 6) Delicate Korean Rosy Cheek Glow (subtle so it NEVER over-saturates the hand-painted peach blush!)
-    if (uBlush > 0.01) {
-      vec2 chkL = vec2(uEyeL.x - uEyeL.z * 0.18, uEyeL.y + uEyeL.w * 2.55);
-      vec2 chkR = vec2(uEyeR.x + uEyeR.z * 0.18, uEyeR.y + uEyeR.w * 2.55);
-      vec2 dCL = (pImg - chkL) / vec2(uEyeL.z * 1.35, uEyeL.w * 1.35);
-      vec2 dCR = (pImg - chkR) / vec2(uEyeR.z * 1.35, uEyeR.w * 1.35);
-      float bMask = clamp(exp(-dot(dCL, dCL) * 1.45) + exp(-dot(dCR, dCR) * 1.45), 0.0, 1.0);
-      vec3 blushCol = vec3(0.99, 0.58, 0.64);
-      col = mix(col, blushCol, bMask * uBlush * 0.14);
+    vec3 col;
+    float outAlpha;
+    if (uViewBlend > 0.004) {
+      vec2 uvB = vec2(clamp(vUv.x + uViewShiftB, 0.0, 1.0), vUv.y);
+      vec4 texB = texture2D(uCharMapB, uvB);
+      vec4 pmA = vec4(colA * texA.a, texA.a);
+      vec4 pmB = vec4(texB.rgb * texB.a, texB.a);
+      vec4 pm = mix(pmA, pmB, uViewBlend);
+      if (pm.a < 0.015) discard;
+      col = pm.rgb / max(pm.a, 0.001);
+      outAlpha = pm.a;
+    } else {
+      if (texA.a < 0.015) discard;
+      col = colA;
+      outAlpha = texA.a;
     }
 
-    // 7) 3-Point Luminous Luminous Studio Key-Light + Hair/Silhouette Rim Glow!
-    // Soft overhead-front beauty spotlight gently brightening her face & hair naturally
-    vec2 keyDelta = (pImg - vec2(0.5, 0.28)) * vec2(1.15, 0.85);
-    float keySpot = exp(-dot(keyDelta, keyDelta) * 2.1);
-    col = mix(col, col * (1.0 + uLightKeyStrength * 0.95) + uLightKeyColor * (uLightKeyStrength * 0.42), 0.45 + 0.55 * keySpot);
+    // 5) Real-Time Conservatory Ambient Harmony + 3-Point Key & Rim Lighting!
+    col *= uAmbientTint;
+    vec2 keyDelta = (pImg - vec2(0.5, 0.24)) * vec2(1.15, 0.90);
+    float keySpot = exp(-dot(keyDelta, keyDelta) * 2.2);
+    col = mix(col, col * (1.0 + uLightKeyStrength * 0.85) + uLightKeyColor * (uLightKeyStrength * 0.36), 0.40 + 0.60 * keySpot);
 
-    // Crisp multi-tap crisp anime backlight rim separating dark hair & outfit cleanly from stage!
-    float aL = texture2D(uCharMap, sampleUv + vec2(-uTexelSize.x * 4.0, 0.0)).a;
-    float aR = texture2D(uCharMap, sampleUv + vec2( uTexelSize.x * 4.0, 0.0)).a;
-    float aT = texture2D(uCharMap, sampleUv + vec2(0.0,  uTexelSize.y * 4.5)).a;
-    float aTL = texture2D(uCharMap, sampleUv + vec2(-uTexelSize.x * 3.0,  uTexelSize.y * 3.0)).a;
-    float aTR = texture2D(uCharMap, sampleUv + vec2( uTexelSize.x * 3.0,  uTexelSize.y * 3.0)).a;
-    float edgeFactor = clamp(1.0 - min(min(min(aL, aR), aT), min(aTL, aTR)), 0.0, 1.0);
-    // Slightly stronger rim along top hair & shoulders (overhead studio backlight feel)
-    float topBias = mix(1.0, 0.62, smoothstep(0.18, 0.85, pImg.y));
+    vec2 rimUv = vec2(vUv.x, vUv.y);
+    float aL = mix(texture2D(uCharMap, rimUv + vec2(-uTexelSize.x * 3.8, 0.0)).a, texture2D(uCharMapB, rimUv + vec2(-uTexelSize.x * 3.8, 0.0)).a, uViewBlend);
+    float aR = mix(texture2D(uCharMap, rimUv + vec2( uTexelSize.x * 3.8, 0.0)).a, texture2D(uCharMapB, rimUv + vec2( uTexelSize.x * 3.8, 0.0)).a, uViewBlend);
+    float aT = mix(texture2D(uCharMap, rimUv + vec2(0.0,  uTexelSize.y * 4.0)).a, texture2D(uCharMapB, rimUv + vec2(0.0,  uTexelSize.y * 4.0)).a, uViewBlend);
+    float edgeFactor = clamp(1.0 - min(min(aL, aR), aT), 0.0, 1.0);
+    float topBias = mix(1.0, 0.50, smoothstep(0.16, 0.85, pImg.y));
     col += uRimColor * edgeFactor * uRimStrength * topBias;
 
-    gl_FragColor = vec4(min(col, vec3(1.0)), tex.a);
+    gl_FragColor = vec4(min(col, vec3(1.0)), outAlpha);
   }
 `;
 
@@ -727,6 +699,7 @@ export interface HaerinCustom3DEngineCallbacks {
   onLoadingChange?: (loading: boolean) => void;
   onInteractionToast?: (message: string) => void;
   onActivePoseChange?: (pose: InteractivePoseId | null) => void;
+  onOrbitAngleChange?: (degFromFront: number) => void;
 }
 
 interface BurstParticle {
@@ -737,15 +710,14 @@ interface BurstParticle {
 }
 
 /**
- * Stylized Anime Portrait / Live2D 2.5D Interactive Haerin Engine.
+ * Haerin Conservatory 360° Interactive Live2D + Real GLB Avatar Engine.
  *
- * Delivers 100% faithful Haerin likeness in museum-grade anime art with silky 60 FPS
- * single-mesh Live2D WebGL2 animation (ZERO double-mouth ghosting, ZERO clay blobs!):
- *  - Real 2.5D depth-relief parallax head turn & drag orbit
- *  - Live 60 FPS iris eye-gaze tracking, double blinking, wink & happy crescent eyes (^ ^)
- *  - Single-mesh Live2D 5-vowel lip-sync synced to VoxCPM2 48kHz Bahasa Indonesia
- *  - Spring-damped flowing hair physics (twin-tails, long black hair & curtain bangs)
- *  - Mood-reactive 3D Luminous Celestial starlight stage, celestial halo & headpat heart bursts
+ * Delivers 100% likeness of the user's Haerin turnaround & Floral Conservatory:
+ *  - Continuous 360° turntable rotation across all 8 views (0°..315°) with silky inertial drag & premultiplied dual-view blending
+ *  - Smooth 60 FPS Live2D iris gaze, double-blinking, wink, headpat crescent (^ ^), eyebrow acting & lip-sync
+ *  - 4 real-time dynamic conservatory lighting modes: Morning Sun, Golden Hour, Twilight, Moonlit
+ *  - Drifting sakura/peony petals in daylight + glowing fireflies/bokeh at twilight & night
+ *  - Real Three.js GLTFLoader support for dropping in .glb / .gltf 3D models
  */
 export class HaerinCustom3DEngine {
   private readonly container: HTMLElement;
@@ -756,33 +728,54 @@ export class HaerinCustom3DEngine {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly texLoader = new THREE.TextureLoader();
+  private readonly gltfLoader = new GLTFLoader();
 
-  // Luminous 3D Studio Backdrop elements
-  private readonly skyUniforms: {
-    uTop: { value: THREE.Color };
-    uMid: { value: THREE.Color };
-    uBot: { value: THREE.Color };
-    uAuraColor: { value: THREE.Color };
-    uAuraStrength: { value: number };
+  // Floral Conservatory Backdrop & Atmospheric Particles
+  private readonly bgUniforms: {
+    uBgMap: { value: THREE.Texture | null };
+    uHasBgMap: { value: number };
+    uResolution: { value: THREE.Vector2 };
+    uBgAspect: { value: number };
+    uParallax: { value: THREE.Vector2 };
+    uBgTint: { value: THREE.Color };
+    uBgExposure: { value: number };
+    uShadowTint: { value: THREE.Color };
+    uSunColor: { value: THREE.Color };
     uBeamStrength: { value: number };
+    uVignetteStrength: { value: number };
     uTime: { value: number };
   };
-  private readonly haloRing: THREE.Mesh;
-  private readonly haloMat: THREE.MeshBasicMaterial;
-  private readonly starPoints: THREE.Points;
-  private readonly starMat: THREE.PointsMaterial;
+  private bgTex: THREE.Texture | null = null;
+  private readonly petalPoints: THREE.Points;
+  private readonly petalMat: THREE.PointsMaterial;
+  private readonly fireflyPoints: THREE.Points;
+  private readonly fireflyMat: THREE.PointsMaterial;
   private readonly burstGroup = new THREE.Group();
   private readonly bursts: BurstParticle[] = [];
   private readonly heartTex: THREE.CanvasTexture;
   private readonly sparkleTex: THREE.CanvasTexture;
+  private readonly petalTex: THREE.CanvasTexture;
 
-  // Active Live2D Character Mesh & Shader Uniforms
+  // Active Live2D 360° Character Mesh + Dual-Texture Turntable Array
   private charMesh: THREE.Mesh | null = null;
   private charUniforms: Record<string, THREE.IUniform> | null = null;
   private activeRig: RigSpec | null = null;
-  private charTex: THREE.Texture | null = null;
+  private viewTextures: Array<THREE.Texture | null> = new Array(8).fill(null);
   private depthTex: THREE.Texture | null = null;
   private readonly charGroup = new THREE.Group();
+
+  // Optional Real .GLB / .GLTF Scene + Studio Lights
+  private glbRoot: THREE.Object3D | null = null;
+  private readonly glbHemiLight = new THREE.HemisphereLight(0xfffaf2, 0x3b4466, 1.35);
+  private readonly glbKeyLight = new THREE.DirectionalLight(0xfff8ef, 2.2);
+  private readonly glbRimLight = new THREE.DirectionalLight(0xd4c6ff, 1.15);
+
+  // Continuous 360° Turntable Orbit State
+  private orbitAngleDeg = 0;
+  private orbitVelDeg = 0;
+  private orbitTargetDeg: number | null = null;
+  private spinBaseAngleDeg = 0;
+  private lastReportedOrbitDeg = 0;
 
   // Emotion, pose, headpat, blink, hair spring & lip-sync state
   private activeEmotion: AvatarEmotion = 'warm';
@@ -797,7 +790,7 @@ export class HaerinCustom3DEngine {
   private microGestureTimer = 0;
   private microGestureDuration = 1.4;
 
-  // Autonomous Natural Human Motion Director (zero manual triggers needed!)
+  // Autonomous Natural Human Motion Director
   private autoMotionKind:
     | 'none'
     | 'posture_shift'
@@ -831,12 +824,11 @@ export class HaerinCustom3DEngine {
   private pointerX = 0;
   private pointerY = 0;
   private isDragging = false;
-  private dragYawOffset = 0;
+  private dragLast = { x: 0, y: 0 };
   private dragPitchOffset = 0;
-  private dragStart = { x: 0, y: 0 };
   private pointerDownPos = { x: 0, y: 0 };
 
-  // Smooth spring physics state (every channel velocity-smoothed for liquid-silk motion!)
+  // Smooth spring physics channels
   private smoothYaw = 0;
   private smoothPitch = 0;
   private smoothRoll = 0;
@@ -852,8 +844,8 @@ export class HaerinCustom3DEngine {
   private hairBounceVel = 0;
   private smoothMouthOpen = 0;
   private smoothMouthWidth = 0.5;
-  private smoothSmile = 0.45;
-  private smoothBlush = 0.0;
+  private smoothSmile = 0.42;
+  private smoothBlush = 0.05;
   private smoothBrowSkep = 0;
   private smoothBrowUp = 0.14;
   private smoothBrowConcern = 0;
@@ -863,27 +855,29 @@ export class HaerinCustom3DEngine {
   private smoothGazeX = 0;
   private smoothGazeY = 0;
 
-  // Camera framing presets (Portrait, Close-Up, Full View)
+  // Camera framing presets
   private cameraPreset: CameraPreset = 'portrait';
-  private camPosTarget = new THREE.Vector3(0, 0.24, 1.92);
-  private camLookTarget = new THREE.Vector3(0, 0.24, 0);
-  private readonly camCurrentLook = new THREE.Vector3(0, 0.24, 0);
+  private camPosTarget = new THREE.Vector3(0, 0.36, 2.08);
+  private camLookTarget = new THREE.Vector3(0, 0.36, 0);
+  private readonly camCurrentLook = new THREE.Vector3(0, 0.36, 0);
 
-  // 3-Point Luminous Studio Lighting + Mood-reactive colors
-  private lightMode: StudioLightMode = 'studio';
-  private readonly curRim = new THREE.Color(STUDIO_LIGHTS.studio.rimColor);
-  private readonly curSkyTop = new THREE.Color(STUDIO_LIGHTS.studio.skyTop);
-  private readonly curSkyMid = new THREE.Color(STUDIO_LIGHTS.studio.skyMid);
-  private readonly curSkyBot = new THREE.Color(STUDIO_LIGHTS.studio.skyBot);
-  private readonly curAuraColor = new THREE.Color(STUDIO_LIGHTS.studio.auraColor);
-  private readonly curKeyColor = new THREE.Color(STUDIO_LIGHTS.studio.keyColor);
-  private readonly curStarColor = new THREE.Color(STUDIO_LIGHTS.studio.starColor);
-  private curAuraStrength = STUDIO_LIGHTS.studio.auraStrength;
-  private curBeamStrength = STUDIO_LIGHTS.studio.beamStrength;
-  private curKeyStrength = STUDIO_LIGHTS.studio.keyStrength;
-  private curRimStrength = STUDIO_LIGHTS.studio.rimStrength;
-  private curHaloOpacity = STUDIO_LIGHTS.studio.haloOpacity;
-  private curStarOpacity = STUDIO_LIGHTS.studio.starOpacity;
+  // Real-Time Conservatory Lighting Interpolation State
+  private lightMode: StudioLightMode = 'morning';
+  private readonly curBgTint = new THREE.Color(CONSERVATORY_LIGHTS.morning.bgTint);
+  private readonly curShadowTint = new THREE.Color(CONSERVATORY_LIGHTS.morning.shadowTint);
+  private readonly curSunColor = new THREE.Color(CONSERVATORY_LIGHTS.morning.sunColor);
+  private readonly curAmbientTint = new THREE.Color(CONSERVATORY_LIGHTS.morning.ambientTint);
+  private readonly curKeyColor = new THREE.Color(CONSERVATORY_LIGHTS.morning.keyColor);
+  private readonly curRim = new THREE.Color(CONSERVATORY_LIGHTS.morning.rimColor);
+  private readonly curPetalColor = new THREE.Color(CONSERVATORY_LIGHTS.morning.petalColor);
+  private readonly curFireflyColor = new THREE.Color(CONSERVATORY_LIGHTS.morning.fireflyColor);
+  private curBgExposure = CONSERVATORY_LIGHTS.morning.bgExposure;
+  private curBeamStrength = CONSERVATORY_LIGHTS.morning.beamStrength;
+  private curVignette = CONSERVATORY_LIGHTS.morning.vignetteStrength;
+  private curKeyStrength = CONSERVATORY_LIGHTS.morning.keyStrength;
+  private curRimStrength = CONSERVATORY_LIGHTS.morning.rimStrength;
+  private curPetalOpacity = CONSERVATORY_LIGHTS.morning.petalOpacity;
+  private curFireflyOpacity = CONSERVATORY_LIGHTS.morning.fireflyOpacity;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
@@ -902,31 +896,41 @@ export class HaerinCustom3DEngine {
     container: HTMLElement,
     sampleLipSync: () => LipSyncFrame,
     callbacks: HaerinCustom3DEngineCallbacks = {},
-    initialStyle: HaerinStyleId = 'haerin_star',
+    initialStyle: HaerinStyleId = 'haerin_360',
     initialPreset: CameraPreset = 'portrait',
-    initialLight: StudioLightMode = 'studio',
+    initialLight: StudioLightMode = 'morning',
   ) {
     this.container = container;
     this.sampleLipSync = sampleLipSync;
     this.callbacks = callbacks;
     this.cameraPreset = initialPreset;
     this.lightMode = initialLight;
-    const initL = STUDIO_LIGHTS[initialLight];
-    this.curRim.setHex(initL.rimColor);
-    this.curSkyTop.setHex(initL.skyTop);
-    this.curSkyMid.setHex(initL.skyMid);
-    this.curSkyBot.setHex(initL.skyBot);
-    this.curAuraColor.setHex(initL.auraColor);
+
+    const initL = CONSERVATORY_LIGHTS[initialLight] ?? CONSERVATORY_LIGHTS.morning;
+    this.curBgTint.setHex(initL.bgTint);
+    this.curShadowTint.setHex(initL.shadowTint);
+    this.curSunColor.setHex(initL.sunColor);
+    this.curAmbientTint.setHex(initL.ambientTint);
     this.curKeyColor.setHex(initL.keyColor);
-    this.curStarColor.setHex(initL.starColor);
-    this.curAuraStrength = initL.auraStrength;
+    this.curRim.setHex(initL.rimColor);
+    this.curPetalColor.setHex(initL.petalColor);
+    this.curFireflyColor.setHex(initL.fireflyColor);
+    this.curBgExposure = initL.bgExposure;
     this.curBeamStrength = initL.beamStrength;
+    this.curVignette = initL.vignetteStrength;
     this.curKeyStrength = initL.keyStrength;
     this.curRimStrength = initL.rimStrength;
-    this.curHaloOpacity = initL.haloOpacity;
-    this.curStarOpacity = initL.starOpacity;
+    this.curPetalOpacity = initL.petalOpacity;
+    this.curFireflyOpacity = initL.fireflyOpacity;
+
     const qp = new URLSearchParams(window.location.search).get('demo');
     this.demoMode = qp ? qp.toLowerCase() : null;
+    if (this.demoMode?.startsWith('angle_')) {
+      const parsed = Number.parseFloat(this.demoMode.replace('angle_', ''));
+      if (Number.isFinite(parsed)) {
+        this.orbitAngleDeg = ((parsed % 360) + 360) % 360;
+      }
+    }
 
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
@@ -936,7 +940,8 @@ export class HaerinCustom3DEngine {
       alpha: false,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
     this.lastViewportW = width;
     this.lastViewportH = height;
@@ -950,107 +955,157 @@ export class HaerinCustom3DEngine {
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(32, width / height, 0.1, 30);
-    this.camera.position.set(0, 0.24, 1.92);
+    this.camera.position.set(0, 0.36, 2.08);
 
-    // 1) Luminous 3-Point Luminous Anime Studio Backdrop with Overhead Volumetric Sunbeams & Spotlight Aura
-    this.skyUniforms = {
-      uTop: { value: this.curSkyTop.clone() },
-      uMid: { value: this.curSkyMid.clone() },
-      uBot: { value: this.curSkyBot.clone() },
-      uAuraColor: { value: this.curAuraColor.clone() },
-      uAuraStrength: { value: this.curAuraStrength },
+    // Lights for optional dropped .GLB / .GLTF 3D models
+    this.glbKeyLight.position.set(1.6, 2.6, 2.8);
+    this.glbRimLight.position.set(-1.8, 1.8, -2.0);
+    this.scene.add(this.glbHemiLight, this.glbKeyLight, this.glbRimLight);
+
+    const dbSize = new THREE.Vector2();
+    this.renderer.getDrawingBufferSize(dbSize);
+
+    // 1) Floral Conservatory 2.5D Parallax Backdrop Shader (full screen cover, dynamic time-of-day grading!)
+    this.bgUniforms = {
+      uBgMap: { value: null },
+      uHasBgMap: { value: 0 },
+      uResolution: { value: dbSize },
+      uBgAspect: { value: 16 / 9 },
+      uParallax: { value: new THREE.Vector2(0, 0) },
+      uBgTint: { value: this.curBgTint.clone() },
+      uBgExposure: { value: this.curBgExposure },
+      uShadowTint: { value: this.curShadowTint.clone() },
+      uSunColor: { value: this.curSunColor.clone() },
       uBeamStrength: { value: this.curBeamStrength },
+      uVignetteStrength: { value: this.curVignette },
       uTime: { value: 0 },
     };
-    const sky = new THREE.Mesh(
-      new THREE.PlaneGeometry(18, 12),
+
+    const skyBackdrop = new THREE.Mesh(
+      new THREE.PlaneGeometry(34, 24),
       new THREE.ShaderMaterial({
         depthWrite: false,
-        uniforms: this.skyUniforms,
+        uniforms: this.bgUniforms,
         vertexShader: `
-          varying vec2 vUv;
           void main() {
-            vUv = uv;
             gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
           }
         `,
         fragmentShader: `
-          uniform vec3 uTop;
-          uniform vec3 uMid;
-          uniform vec3 uBot;
-          uniform vec3 uAuraColor;
-          uniform float uAuraStrength;
+          uniform sampler2D uBgMap;
+          uniform float uHasBgMap;
+          uniform vec2 uResolution;
+          uniform float uBgAspect;
+          uniform vec2 uParallax;
+          uniform vec3 uBgTint;
+          uniform float uBgExposure;
+          uniform vec3 uShadowTint;
+          uniform vec3 uSunColor;
           uniform float uBeamStrength;
+          uniform float uVignetteStrength;
           uniform float uTime;
-          varying vec2 vUv;
+
           void main() {
-            float y = vUv.y;
-            vec3 col = y > 0.45
-              ? mix(uMid, uTop, smoothstep(0.45, 1.0, y))
-              : mix(uBot, uMid, smoothstep(0.0, 0.45, y));
+            vec2 sUv = gl_FragCoord.xy / max(uResolution, vec2(1.0));
+            float viewAspect = uResolution.x / max(uResolution.y, 1.0);
 
-            // 1) Radiant studio key-light spotlight halo glowing softly behind Haerin's crown & shoulders
-            vec2 dCore = (vUv - vec2(0.5, 0.56)) * vec2(1.35, 1.0);
-            float coreGlow = exp(-dot(dCore, dCore) * 3.1) * (0.85 + 0.08 * sin(uTime * 1.05));
-            float wideGlow = exp(-dot(dCore * 0.62, dCore * 0.62) * 2.2) * 0.45;
-            col += uAuraColor * (coreGlow * 0.55 + wideGlow * 0.35) * uAuraStrength;
+            // True object-cover framing + subtle 2.5D inverse parallax
+            float zoom = 1.06;
+            vec2 bgUv = (sUv - 0.5) / zoom;
+            if (viewAspect > uBgAspect) {
+              bgUv.y *= uBgAspect / viewAspect;
+            } else {
+              bgUv.x *= viewAspect / uBgAspect;
+            }
+            bgUv += 0.5 - uParallax * 0.020;
+            bgUv = clamp(bgUv, vec2(0.002), vec2(0.998));
 
-            // 2) Soft overhead volumetric studio sunbeams gently drifting across stage
-            vec2 topOrg = vUv - vec2(0.48, 1.08);
-            float rayAngle = topOrg.x / max(0.18, -topOrg.y);
-            float beam1 = pow(max(0.0, cos((rayAngle - 0.12 + sin(uTime * 0.35) * 0.04) * 3.8)), 4.0);
-            float beam2 = pow(max(0.0, cos((rayAngle + 0.34 - cos(uTime * 0.28) * 0.05) * 5.2)), 5.0);
-            float beamFade = smoothstep(0.08, 0.92, vUv.y) * exp(-abs(vUv.x - 0.5) * 2.1);
-            col += uAuraColor * (beam1 * 0.55 + beam2 * 0.35) * beamFade * uBeamStrength;
+            vec3 baseCol;
+            if (uHasBgMap > 0.5) {
+              baseCol = texture2D(uBgMap, bgUv).rgb;
+            } else {
+              baseCol = mix(vec3(0.84, 0.89, 0.98), vec3(0.96, 0.93, 0.98), sUv.y);
+            }
 
-            // 3) Soft studio floor bounce light at bottom center
-            vec2 dFloor = (vUv - vec2(0.5, 0.08)) * vec2(0.9, 2.2);
-            col += uAuraColor * exp(-dot(dFloor, dFloor) * 3.5) * (uAuraStrength * 0.16);
+            // Detect sky vs conservatory architecture/flowers so Moonlit & Twilight transform atmosphere authentically!
+            float lum = dot(baseCol, vec3(0.299, 0.587, 0.114));
+            float skyMask = smoothstep(0.66, 0.96, lum) * smoothstep(0.28, 0.82, bgUv.y);
 
-            gl_FragColor = vec4(min(col, vec3(1.0)), 1.0);
+            vec3 graded = baseCol * uBgTint * uBgExposure;
+            // Smooth shadow & twilight sky tinting
+            graded = mix(graded, mix(uShadowTint, graded * 0.82, 0.35), skyMask * (1.0 - smoothstep(0.60, 1.02, uBgExposure)) * 0.65);
+
+            // Subtle dreamy soft arch center aura so foreground subject reads effortlessly
+            vec2 archD = (sUv - vec2(0.5, 0.54)) * vec2(1.25, 1.0);
+            float archGlow = exp(-dot(archD, archD) * 2.8);
+            graded += uSunColor * archGlow * 0.12;
+
+            // Animated diagonal sunbeams / moonbeams streaming through conservatory arch
+            vec2 rayOrg = sUv - vec2(0.32, 1.12);
+            float ang = rayOrg.x / max(0.20, -rayOrg.y);
+            float b1 = pow(max(0.0, cos((ang - 0.18 + sin(uTime * 0.32) * 0.03) * 4.2)), 4.0);
+            float b2 = pow(max(0.0, cos((ang + 0.24 - cos(uTime * 0.26) * 0.04) * 5.6)), 5.0);
+            float bMask = smoothstep(0.12, 0.94, sUv.y) * exp(-abs(sUv.x - 0.48) * 1.4);
+            graded += uSunColor * (b1 * 0.52 + b2 * 0.34) * bMask * uBeamStrength;
+
+            // Gentle cinematic outer vignette (stronger in Twilight/Moonlit, ultra-subtle in Morning)
+            float edgeD = length((sUv - 0.5) * vec2(1.15, 1.0));
+            float vig = smoothstep(0.38, 0.92, edgeD) * uVignetteStrength;
+            graded = mix(graded, uShadowTint * 0.45, vig);
+
+            gl_FragColor = vec4(clamp(graded, 0.0, 1.0), 1.0);
           }
         `,
       }),
     );
-    sky.position.z = -3.8;
-    this.scene.add(sky);
+    skyBackdrop.position.z = -3.8;
+    this.scene.add(skyBackdrop);
 
-    // 2) Subtle Rotating Luminous Celestiall Constellation Ring behind shoulders
-    this.haloMat = new THREE.MeshBasicMaterial({
-      map: this.createCelestialHaloTexture(),
-      color: this.curRim.clone(),
-      transparent: true,
-      opacity: this.curHaloOpacity,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    this.haloRing = new THREE.Mesh(new THREE.PlaneGeometry(2.15, 2.15), this.haloMat);
-    this.haloRing.position.set(0, 0.32, -1.15);
-    this.scene.add(this.haloRing);
-
-    // 3) 140 Floating 3D Soft Starlight & Bokeh Motes
-    const starCount = 140;
-    const starPos = new Float32Array(starCount * 3);
-    for (let i = 0; i < starCount; i++) {
-      starPos[i * 3 + 0] = (Math.random() - 0.5) * 5.2;
-      starPos[i * 3 + 1] = (Math.random() - 0.5) * 3.6;
-      starPos[i * 3 + 2] = -2.4 + Math.random() * 2.1;
-    }
-    const starGeo = new THREE.BufferGeometry();
-    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    // 2) Drifting Conservatory Petals & Moonlight Fireflies
     this.sparkleTex = this.createSparkleTexture();
     this.heartTex = this.createHeartTexture();
-    this.starMat = new THREE.PointsMaterial({
-      map: this.sparkleTex,
-      color: 0xe6dcff,
-      size: 0.085,
+    this.petalTex = this.createPetalTexture();
+
+    const petalCount = 52;
+    const petalPos = new Float32Array(petalCount * 3);
+    for (let i = 0; i < petalCount; i++) {
+      petalPos[i * 3 + 0] = (Math.random() - 0.5) * 4.6;
+      petalPos[i * 3 + 1] = (Math.random() - 0.5) * 3.4;
+      petalPos[i * 3 + 2] = -2.2 + Math.random() * 2.0;
+    }
+    const petalGeo = new THREE.BufferGeometry();
+    petalGeo.setAttribute('position', new THREE.BufferAttribute(petalPos, 3));
+    this.petalMat = new THREE.PointsMaterial({
+      map: this.petalTex,
+      color: this.curPetalColor.clone(),
+      size: 0.072,
       transparent: true,
-      opacity: 0.65,
+      opacity: this.curPetalOpacity,
+      depthWrite: false,
+    });
+    this.petalPoints = new THREE.Points(petalGeo, this.petalMat);
+    this.scene.add(this.petalPoints);
+
+    const ffCount = 96;
+    const ffPos = new Float32Array(ffCount * 3);
+    for (let i = 0; i < ffCount; i++) {
+      ffPos[i * 3 + 0] = (Math.random() - 0.5) * 4.8;
+      ffPos[i * 3 + 1] = (Math.random() - 0.5) * 3.4;
+      ffPos[i * 3 + 2] = -2.3 + Math.random() * 2.1;
+    }
+    const ffGeo = new THREE.BufferGeometry();
+    ffGeo.setAttribute('position', new THREE.BufferAttribute(ffPos, 3));
+    this.fireflyMat = new THREE.PointsMaterial({
+      map: this.sparkleTex,
+      color: this.curFireflyColor.clone(),
+      size: 0.075,
+      transparent: true,
+      opacity: this.curFireflyOpacity,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this.starPoints = new THREE.Points(starGeo, this.starMat);
-    this.scene.add(this.starPoints);
+    this.fireflyPoints = new THREE.Points(ffGeo, this.fireflyMat);
+    this.scene.add(this.fireflyPoints);
 
     this.scene.add(this.charGroup);
     this.scene.add(this.burstGroup);
@@ -1077,17 +1132,29 @@ export class HaerinCustom3DEngine {
     const ctx = c.getContext('2d')!;
     const g = ctx.createRadialGradient(32, 32, 1, 32, 32, 30);
     g.addColorStop(0, 'rgba(255,255,255,1)');
-    g.addColorStop(0.28, 'rgba(230,220,255,0.75)');
-    g.addColorStop(1, 'rgba(200,190,255,0)');
+    g.addColorStop(0.32, 'rgba(235,230,255,0.72)');
+    g.addColorStop(1, 'rgba(200,210,255,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 64, 64);
-    ctx.fillStyle = '#ffffff';
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  private createPetalTexture(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    ctx.translate(32, 32);
+    ctx.rotate(-0.35);
+    const g = ctx.createRadialGradient(-4, -4, 2, 0, 0, 24);
+    g.addColorStop(0, 'rgba(255,255,255,0.95)');
+    g.addColorStop(0.55, 'rgba(255,222,235,0.86)');
+    g.addColorStop(1, 'rgba(255,200,222,0)');
+    ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.moveTo(32, 6);
-    ctx.quadraticCurveTo(34, 30, 58, 32);
-    ctx.quadraticCurveTo(34, 34, 32, 58);
-    ctx.quadraticCurveTo(30, 34, 6, 32);
-    ctx.quadraticCurveTo(30, 30, 32, 6);
+    ctx.ellipse(0, 0, 14, 22, 0, 0, Math.PI * 2);
     ctx.fill();
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -1099,8 +1166,8 @@ export class HaerinCustom3DEngine {
     c.width = 64;
     c.height = 64;
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#ff92be';
-    ctx.shadowColor = '#ff7ab2';
+    ctx.fillStyle = '#ff84b6';
+    ctx.shadowColor = '#ff72ad';
     ctx.shadowBlur = 10;
     ctx.beginPath();
     ctx.moveTo(32, 50);
@@ -1114,74 +1181,53 @@ export class HaerinCustom3DEngine {
     return tex;
   }
 
-  private createCelestialHaloTexture(): THREE.CanvasTexture {
-    const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 512;
-    const ctx = c.getContext('2d')!;
-    ctx.translate(256, 256);
-    ctx.strokeStyle = 'rgba(255,255,255,0.62)';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.arc(0, 0, 210, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.34)';
-    ctx.setLineDash([8, 12]);
-    ctx.beginPath();
-    ctx.arc(0, 0, 184, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // 8 delicate delicate orbital ticks around the ring
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI) / 4;
-      const x = Math.cos(a) * 210;
-      const y = Math.sin(a) * 210;
-      ctx.fillStyle = 'rgba(255,255,255,0.9)';
-      ctx.beginPath();
-      ctx.arc(x, y, i % 2 === 0 ? 5.5 : 3.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  }
-
   private spawnReactionBurst(kind: 'heart' | 'sparkle', count = 7): void {
     const tex = kind === 'heart' ? this.heartTex : this.sparkleTex;
     const eyeWorldY = this.activeRig
       ? (0.5 - 0.5 * (this.activeRig.eyeL.v + this.activeRig.eyeR.v)) * 2.0
-      : 0.42;
+      : 0.60;
     for (let i = 0; i < count; i++) {
       const mat = new THREE.SpriteMaterial({
         map: tex,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.92,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
+        blending: kind === 'sparkle' ? THREE.AdditiveBlending : THREE.NormalBlending,
       });
       const sp = new THREE.Sprite(mat);
-      const s = 0.052 + Math.random() * 0.036;
+      const s = 0.056 + Math.random() * 0.036;
       sp.scale.set(s, s, 1);
       const side = i % 2 === 0 ? -1 : 1;
       sp.position.set(
-        side * (0.28 + Math.random() * 0.24),
-        eyeWorldY - 0.12 + Math.random() * 0.36,
+        side * (0.24 + Math.random() * 0.22),
+        eyeWorldY - 0.12 + Math.random() * 0.34,
         0.16 + Math.random() * 0.08,
       );
       this.burstGroup.add(sp);
       this.bursts.push({
         sprite: sp,
         vel: new THREE.Vector3(
-          side * (0.04 + Math.random() * 0.09),
-          0.18 + Math.random() * 0.16,
+          side * (0.04 + Math.random() * 0.08),
+          0.16 + Math.random() * 0.14,
           0,
         ),
         age: 0,
         life: 1.3 + Math.random() * 0.65,
       });
     }
+  }
+
+  private reportOrbitIfChanged(): void {
+    const signed = Math.round(shortestAngleDeltaDeg(0, this.orbitAngleDeg));
+    if (Math.abs(signed - this.lastReportedOrbitDeg) >= 3) {
+      this.lastReportedOrbitDeg = signed;
+      this.callbacks.onOrbitAngleChange?.(signed);
+    }
+  }
+
+  resetOrbitToFront(): void {
+    this.orbitVelDeg = 0;
+    this.orbitTargetDeg = this.orbitAngleDeg + shortestAngleDeltaDeg(this.orbitAngleDeg, 0);
   }
 
   async setStyle(styleId: HaerinStyleId): Promise<void> {
@@ -1194,26 +1240,54 @@ export class HaerinCustom3DEngine {
       const data = (await resp.json()) as RigFileJson;
       if (this.disposed || seq !== this.loadSeq) return;
 
-      const [cTex, dTex] = await Promise.all([
-        this.texLoader.loadAsync(data.characterUrl),
+      const viewUrls = VIEW_ANGLES.map((deg) => data.views?.[String(deg)] ?? data.characterUrl);
+      const loadPromises = [
+        ...viewUrls.map((u) => this.texLoader.loadAsync(u)),
         this.texLoader.loadAsync(data.depthUrl),
-      ]);
+        data.backgroundUrl ? this.texLoader.loadAsync(data.backgroundUrl) : Promise.resolve(null),
+      ] as const;
+
+      const results = await Promise.all(loadPromises);
+      const loadedViews = results.slice(0, 8) as THREE.Texture[];
+      const dTex = results[8] as THREE.Texture;
+      const bTex = results[9] as THREE.Texture | null;
+
       if (this.disposed || seq !== this.loadSeq) {
-        cTex.dispose();
+        loadedViews.forEach((t) => t.dispose());
         dTex.dispose();
+        bTex?.dispose();
         return;
       }
 
-      cTex.colorSpace = THREE.SRGBColorSpace;
-      cTex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+      const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+      for (const tex of loadedViews) {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = maxAniso;
+        tex.wrapS = THREE.ClampToEdgeWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+      }
       dTex.minFilter = THREE.LinearFilter;
       dTex.magFilter = THREE.LinearFilter;
 
-      this.mountLive2DMesh(cTex, dTex, data.rig);
+      if (bTex) {
+        bTex.colorSpace = THREE.SRGBColorSpace;
+        bTex.anisotropy = maxAniso;
+        this.bgTex?.dispose();
+        this.bgTex = bTex;
+        this.bgUniforms.uBgMap.value = bTex;
+        this.bgUniforms.uHasBgMap.value = 1;
+        const img = bTex.image as HTMLImageElement;
+        if (img?.width && img?.height) {
+          this.bgUniforms.uBgAspect.value = img.width / img.height;
+        }
+      }
+
+      this.clearGlbModel();
+      this.mountLive2DMesh(loadedViews, dTex, data.rig);
       this.callbacks.onStyleChanged?.(meta);
       this.callbacks.onLoadingChange?.(false);
     } catch (err) {
-      console.error('[HaerinCustom3DEngine] Failed to load Live2D Haerin style:', err);
+      console.error('[HaerinCustom3DEngine] Failed to load Haerin 360:', err);
       if (!this.disposed && seq === this.loadSeq) {
         this.callbacks.onLoadingChange?.(false);
       }
@@ -1221,56 +1295,111 @@ export class HaerinCustom3DEngine {
   }
 
   async loadCustomGlbFile(file: File): Promise<void> {
-    // Supports dropping any custom portrait image (.png/.jpg/.webp) to animate live!
-    if (!/\.(png|jpe?g|webp)$/i.test(file.name)) {
-      this.callbacks.onInteractionToast?.('Unggah gambar portrait (.png / .jpg / .webp) untuk Live2D');
+    if (/\.(glb|gltf)$/i.test(file.name)) {
+      this.callbacks.onLoadingChange?.(true);
+      const url = URL.createObjectURL(file);
+      try {
+        const gltf = await this.gltfLoader.loadAsync(url);
+        if (this.disposed) return;
+
+        this.disposeActiveMesh();
+        this.clearGlbModel();
+
+        const root = gltf.scene;
+        const box = new THREE.Box3().setFromObject(root);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+
+        const maxDim = Math.max(0.001, size.y || size.length());
+        const normScale = 1.85 / maxDim;
+        root.scale.setScalar(normScale);
+        root.position.set(-center.x * normScale, -center.y * normScale, -center.z * normScale);
+
+        this.glbRoot = root;
+        this.charGroup.add(root);
+        this.orbitAngleDeg = 0;
+        this.orbitVelDeg = 0;
+        this.orbitTargetDeg = null;
+        this.cameraPreset = 'orbit';
+        this.setCameraPreset('orbit', true);
+        this.callbacks.onInteractionToast?.(`Model 3D "${file.name}" dimuat (drag untuk putar 360°)`);
+      } catch (err) {
+        console.error('[HaerinCustom3DEngine] Failed to load GLB:', err);
+        this.callbacks.onInteractionToast?.(`Gagal memuat file 3D "${file.name}"`);
+      } finally {
+        URL.revokeObjectURL(url);
+        this.callbacks.onLoadingChange?.(false);
+      }
       return;
     }
+
+    if (!/\.(png|jpe?g|webp)$/i.test(file.name)) {
+      this.callbacks.onInteractionToast?.('Unggah file .glb / .gltf atau gambar portrait (.png / .jpg / .webp)');
+      return;
+    }
+
     const url = URL.createObjectURL(file);
     try {
       const cTex = await this.texLoader.loadAsync(url);
       cTex.colorSpace = THREE.SRGBColorSpace;
       const img = cTex.image as HTMLImageElement;
-      const aspect = (img?.width || 960) / Math.max(1, img?.height || 1280);
-      // Fallback soft radial depth texture
+      const aspect = (img?.width || 768) / Math.max(1, img?.height || 1152);
       const dc = document.createElement('canvas');
       dc.width = 128;
       dc.height = 128;
       const dctx = dc.getContext('2d')!;
-      const g = dctx.createRadialGradient(64, 52, 8, 64, 64, 62);
+      const g = dctx.createRadialGradient(64, 46, 8, 64, 64, 62);
       g.addColorStop(0, '#ffffff');
       g.addColorStop(1, '#303030');
       dctx.fillStyle = g;
       dctx.fillRect(0, 0, 128, 128);
       const dTex = new THREE.CanvasTexture(dc);
       const rig: RigSpec = {
-        width: img?.width || 960,
-        height: img?.height || 1280,
+        width: img?.width || 768,
+        height: img?.height || 1152,
         aspect,
         fullBody: aspect < 0.85,
         faceCx: 0.5,
-        faceW: 0.24,
-        headTopV: 0.14,
-        eyeL: { u: 0.435, v: 0.36, rx: 0.036, ry: 0.02 },
-        eyeR: { u: 0.565, v: 0.36, rx: 0.036, ry: 0.02 },
-        mouth: { u: 0.5, v: 0.49, rx: 0.032, ry: 0.015 },
-        chinV: 0.55,
-        neckV: 0.6,
-        shoulderV: 0.68,
-        skinRGB: [0.96, 0.86, 0.82],
-        lipRGB: [0.88, 0.5, 0.52],
+        faceW: 0.18,
+        headTopV: 0.06,
+        eyeL: { u: 0.455, v: 0.195, rx: 0.025, ry: 0.009 },
+        eyeR: { u: 0.545, v: 0.195, rx: 0.025, ry: 0.009 },
+        mouth: { u: 0.5, v: 0.256, rx: 0.022, ry: 0.0065 },
+        chinV: 0.281,
+        neckV: 0.302,
+        shoulderV: 0.346,
+        skinRGB: [0.90, 0.74, 0.71],
+        lipRGB: [0.78, 0.41, 0.39],
       };
-      this.mountLive2DMesh(cTex, dTex, rig);
+      this.clearGlbModel();
+      this.orbitAngleDeg = 0;
+      this.mountLive2DMesh(new Array(8).fill(cTex), dTex, rig);
       this.callbacks.onInteractionToast?.(`Portrait "${file.name}" siap dianimasikan`);
     } finally {
       URL.revokeObjectURL(url);
     }
   }
 
-  private mountLive2DMesh(cTex: THREE.Texture, dTex: THREE.Texture, rig: RigSpec): void {
+  private clearGlbModel(): void {
+    if (!this.glbRoot) return;
+    this.charGroup.remove(this.glbRoot);
+    this.glbRoot.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((m) => m?.dispose());
+      }
+    });
+    this.glbRoot = null;
+  }
+
+  private mountLive2DMesh(views: THREE.Texture[], dTex: THREE.Texture, rig: RigSpec): void {
     this.disposeActiveMesh();
 
-    this.charTex = cTex;
+    this.viewTextures = views;
     this.depthTex = dTex;
     this.activeRig = rig;
 
@@ -1279,7 +1408,12 @@ export class HaerinCustom3DEngine {
     const geo = new THREE.PlaneGeometry(planeW, planeH, 96, 128);
 
     const uniforms: Record<string, THREE.IUniform> = {
-      uCharMap: { value: cTex },
+      uCharMap: { value: views[0] },
+      uCharMapB: { value: views[1] ?? views[0] },
+      uViewBlend: { value: 0 },
+      uViewShiftA: { value: 0 },
+      uViewShiftB: { value: 0 },
+      uFaceRigWeight: { value: 1 },
       uDepthMap: { value: dTex },
       uTexelSize: { value: new THREE.Vector2(1 / rig.width, 1 / rig.height) },
       uAspect: { value: rig.aspect },
@@ -1307,6 +1441,7 @@ export class HaerinCustom3DEngine {
       uMouth: { value: new THREE.Vector4(rig.mouth.u, rig.mouth.v, rig.mouth.rx, rig.mouth.ry) },
       uSkinRGB: { value: new THREE.Vector3(...rig.skinRGB) },
       uLipRGB: { value: new THREE.Vector3(...rig.lipRGB) },
+      uAmbientTint: { value: this.curAmbientTint.clone() },
       uRimColor: { value: this.curRim.clone() },
       uLightKeyColor: { value: this.curKeyColor.clone() },
       uLightKeyStrength: { value: this.curKeyStrength },
@@ -1315,14 +1450,14 @@ export class HaerinCustom3DEngine {
       uBlinkL: { value: 0 },
       uBlinkR: { value: 0 },
       uHappyEyes: { value: 0 },
-      uEyeSmile: { value: 0.32 },
-      uEyeOpen: { value: 0.24 },
+      uEyeSmile: { value: 0.24 },
+      uEyeOpen: { value: 0.22 },
       uMouthOpen: { value: 0 },
       uMouthWidth: { value: 0.5 },
-      uSmile: { value: 0.45 },
-      uBlush: { value: 0.14 },
+      uSmile: { value: 0.42 },
+      uBlush: { value: 0.05 },
       uBrowSkep: { value: 0 },
-      uBrowUp: { value: 0.16 },
+      uBrowUp: { value: 0.14 },
       uBrowConcern: { value: 0 },
     };
 
@@ -1344,12 +1479,27 @@ export class HaerinCustom3DEngine {
 
   playInteractivePose(pose: InteractivePoseId, showToast = true): void {
     this.callbacks.onActivePoseChange?.(pose);
+    if (pose === 'spin') {
+      this.activePose = 'spin';
+      this.poseTimer = 0;
+      this.poseDuration = 4.6;
+      this.orbitVelDeg = 0;
+      this.orbitTargetDeg = null;
+      this.spinBaseAngleDeg = Math.round(this.orbitAngleDeg / 360) * 360;
+      this.spawnReactionBurst('sparkle', 8);
+      if (showToast) {
+        this.callbacks.onInteractionToast?.('360° Turntable Showcase');
+      }
+      return;
+    }
+
     if (pose === 'headpat') {
+      this.resetOrbitToFront();
       this.headpatTimer = 3.4;
       this.activePose = 'headpat';
       this.poseTimer = 0;
       this.poseDuration = 3.4;
-      this.hairBounceVel += 0.55;
+      this.hairBounceVel += 0.52;
       this.spawnReactionBurst('heart', 8);
       if (showToast) {
         this.callbacks.onInteractionToast?.('"Ehehe~ makasih ya!"');
@@ -1357,10 +1507,14 @@ export class HaerinCustom3DEngine {
       return;
     }
 
+    if (pose === 'shoot' || pose === 'greeting' || pose === 'peace') {
+      this.resetOrbitToFront();
+    }
+
     this.activePose = pose;
     this.poseTimer = 0;
     this.poseDuration =
-      pose === 'dance' ? 4.4 : pose === 'spin' ? 3.8 : pose === 'model' ? 3.2 : pose === 'shoot' ? 2.6 : 3.0;
+      pose === 'dance' ? 4.4 : pose === 'model' ? 3.4 : pose === 'shoot' ? 2.6 : 3.0;
     if (pose === 'peace' || pose === 'model' || pose === 'greeting' || pose === 'dance') {
       this.spawnReactionBurst('sparkle', 7);
     } else if (pose === 'shoot') {
@@ -1368,11 +1522,10 @@ export class HaerinCustom3DEngine {
     }
 
     if (showToast) {
-      const labels: Record<Exclude<InteractivePoseId, 'headpat'>, string> = {
+      const labels: Record<Exclude<InteractivePoseId, 'headpat' | 'spin'>, string> = {
         greeting: '"Hai! Aku Rin, siap bantu atur fokus kamu hari ini~"',
         peace: '"Satu langkah kecil dulu ya biar kelar!"',
-        model: 'Idol Charm',
-        spin: '2.5D Parallax Showcase',
+        model: 'Conservatory Charm',
         dance: 'Rhythm Groove',
         shoot: '"Semangat kerjain targetnya!"',
       };
@@ -1415,14 +1568,30 @@ export class HaerinCustom3DEngine {
 
   setCameraPreset(preset: CameraPreset, immediate = false): void {
     this.cameraPreset = preset;
-    const rig = this.activeRig;
-    const isFull = rig?.fullBody ?? true;
-    const rigAspect = rig?.aspect ?? 0.56;
-    const eyeWorldY = rig ? (0.5 - 0.5 * (rig.eyeL.v + rig.eyeR.v)) * 2.0 : 0.42;
-    const crownWorldY = rig ? (0.5 - rig.headTopV) * 2.0 : 0.88;
+    if (this.glbRoot) {
+      if (preset === 'closeup') {
+        this.camPosTarget.set(0, 0.42, 1.35);
+        this.camLookTarget.set(0, 0.40, 0);
+      } else if (preset === 'portrait') {
+        this.camPosTarget.set(0, 0.22, 2.35);
+        this.camLookTarget.set(0, 0.16, 0);
+      } else {
+        this.camPosTarget.set(0, 0.0, 3.25);
+        this.camLookTarget.set(0, 0.0, 0);
+      }
+      if (immediate) {
+        this.camera.position.copy(this.camPosTarget);
+        this.camCurrentLook.copy(this.camLookTarget);
+        this.camera.lookAt(this.camCurrentLook);
+      }
+      return;
+    }
 
-    // Responsive aspect-aware framing: guarantees zero horizontal cropping on tall mobile phones
-    // (Galaxy S22 Ultra 412x915, iPhone 390x844) as well as tablets and desktop widescreens!
+    const rig = this.activeRig;
+    const rigAspect = rig?.aspect ?? 0.6667;
+    const eyeWorldY = rig ? (0.5 - 0.5 * (rig.eyeL.v + rig.eyeR.v)) * 2.0 : 0.61;
+    const crownWorldY = rig ? (0.5 - rig.headTopV) * 2.0 : 0.89;
+
     const vw = Math.max(1, this.container.clientWidth);
     const vh = Math.max(1, this.container.clientHeight);
     const viewAspect = Math.max(0.38, vw / vh);
@@ -1431,25 +1600,27 @@ export class HaerinCustom3DEngine {
     const zForWidth = (worldW: number) => (worldW * 0.5) / (halfFovTan * viewAspect);
 
     if (preset === 'closeup') {
-      const baseZ = isFull ? 1.24 : 1.72;
-      const desiredW = isFull ? rigAspect * 1.22 : rigAspect * 0.96;
+      // Intimate head & upper-shoulder portrait framing
+      const baseZ = 1.24;
+      const desiredW = rigAspect * 1.15;
       const z = isPortraitScreen ? Math.max(baseZ, zForWidth(desiredW)) : baseZ;
-      const y = eyeWorldY + (isPortraitScreen ? 0.01 : 0.02);
+      const y = eyeWorldY - 0.03;
       this.camPosTarget.set(0, y, z);
       this.camLookTarget.set(0, y - 0.01, 0);
     } else if (preset === 'portrait') {
-      const baseZ = isFull ? 2.16 : 2.74;
-      const desiredW = isFull ? rigAspect * 1.56 : rigAspect * 1.22;
+      // Classic waist-up conservatory video-call framing
+      const baseZ = 2.04;
+      const desiredW = rigAspect * 1.48;
       const z = isPortraitScreen ? Math.max(baseZ, zForWidth(desiredW)) : baseZ;
-      const baseY = isFull ? eyeWorldY - (isPortraitScreen ? 0.14 : 0.12) : eyeWorldY - (isPortraitScreen ? 0.04 : 0.03);
-      const y = isPortraitScreen ? baseY : Math.max(baseY, crownWorldY - (isFull ? 0.46 : 0.56));
+      const y = Math.min(eyeWorldY - 0.18, crownWorldY - (isPortraitScreen ? 0.44 : 0.46));
       this.camPosTarget.set(0, y, z);
       this.camLookTarget.set(0, y, 0);
     } else {
-      const baseZ = isFull ? 3.42 : 3.16;
-      const desiredW = isFull ? rigAspect * 1.94 : rigAspect * 1.52;
+      // Full figure turntable view showing skirt & 360° silhouette cleanly
+      const baseZ = 3.16;
+      const desiredW = rigAspect * 1.72;
       const z = isPortraitScreen ? Math.max(baseZ, zForWidth(desiredW)) : baseZ;
-      const y = isFull ? Math.max(0.02, crownWorldY - (isPortraitScreen ? 0.72 : 0.78)) : 0.08;
+      const y = Math.max(0.02, crownWorldY - 0.82);
       this.camPosTarget.set(0, y, z);
       this.camLookTarget.set(0, y, 0);
     }
@@ -1470,7 +1641,8 @@ export class HaerinCustom3DEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
-    if (this.activeRig) {
+    this.renderer.getDrawingBufferSize(this.bgUniforms.uResolution.value);
+    if (this.activeRig || this.glbRoot) {
       this.setCameraPreset(this.cameraPreset, false);
     }
   };
@@ -1483,10 +1655,16 @@ export class HaerinCustom3DEngine {
     this.pointerIdleTimer = 0;
 
     if (this.isDragging) {
-      const dx = (e.clientX - this.dragStart.x) / Math.max(200, rect.width);
-      const dy = (e.clientY - this.dragStart.y) / Math.max(200, rect.height);
-      this.dragYawOffset = THREE.MathUtils.clamp(dx * 1.4, -0.58, 0.58);
-      this.dragPitchOffset = THREE.MathUtils.clamp(-dy * 0.9, -0.34, 0.34);
+      const dx = (e.clientX - this.dragLast.x) / Math.max(220, rect.width);
+      const dy = (e.clientY - this.dragLast.y) / Math.max(220, rect.height);
+      this.dragLast = { x: e.clientX, y: e.clientY };
+
+      // Drag right -> front turns right (315 -> 270 -> 180); drag left -> front turns left (45 -> 90 -> 180)
+      const degDelta = -dx * 250;
+      this.orbitAngleDeg += degDelta;
+      this.orbitVelDeg = degDelta * 36;
+      this.orbitTargetDeg = null;
+      this.dragPitchOffset = THREE.MathUtils.clamp(this.dragPitchOffset - dy * 0.48, -0.32, 0.32);
     }
   };
 
@@ -1499,8 +1677,10 @@ export class HaerinCustom3DEngine {
 
   private handlePointerDown = (e: PointerEvent): void => {
     this.isDragging = true;
-    this.dragStart = { x: e.clientX, y: e.clientY };
+    this.dragLast = { x: e.clientX, y: e.clientY };
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    this.orbitTargetDeg = null;
+    this.orbitVelDeg = 0;
     this.renderer.domElement.style.cursor = 'grabbing';
   };
 
@@ -1522,7 +1702,7 @@ export class HaerinCustom3DEngine {
     if (hits.length === 0 || !hits[0].uv) return;
 
     const vImg = 1.0 - hits[0].uv.y;
-    if (vImg <= this.activeRig.chinV + 0.02) {
+    if (vImg <= this.activeRig.chinV + 0.025) {
       this.playInteractivePose('headpat', true);
     } else {
       const cycle: InteractivePoseId[] = ['greeting', 'peace', 'shoot', 'model', 'spin', 'dance'];
@@ -1533,8 +1713,8 @@ export class HaerinCustom3DEngine {
   };
 
   private handleDoubleClick = (): void => {
-    this.dragYawOffset = 0;
     this.dragPitchOffset = 0;
+    this.resetOrbitToFront();
     this.setCameraPreset(this.cameraPreset, false);
   };
 
@@ -1542,7 +1722,6 @@ export class HaerinCustom3DEngine {
     if (this.disposed) return;
     this.rafId = window.requestAnimationFrame(this.animate);
 
-    // Bulletproof container-size guard: prevents ANY horizontal/vertical stretching when sidebar toggles!
     const cw = Math.max(this.container.clientWidth, 1);
     const ch = Math.max(this.container.clientHeight, 1);
     if (cw !== this.lastViewportW || ch !== this.lastViewportH) {
@@ -1557,11 +1736,40 @@ export class HaerinCustom3DEngine {
     const t = this.elapsed;
     const lip = this.sampleLipSync();
 
-    // Return gentle drag parallax smoothly to center when released
+    // Speak-to-front focus: automatically turn gently back toward user when speaking
+    if (lip.isSpeaking && !this.isDragging && !this.demoMode && this.activePose !== 'spin') {
+      const off = Math.abs(shortestAngleDeltaDeg(0, this.orbitAngleDeg));
+      if (off > 10 && this.orbitTargetDeg === null) {
+        this.resetOrbitToFront();
+      }
+    }
+
+    // Continuous 360° Turntable Physics (inertial glide + smooth return-to-front)
     if (!this.isDragging) {
-      const decay = 1 - Math.exp(-3.2 * dt);
-      this.dragYawOffset = THREE.MathUtils.lerp(this.dragYawOffset, 0, decay);
-      this.dragPitchOffset = THREE.MathUtils.lerp(this.dragPitchOffset, 0, decay);
+      const pitchDecay = 1 - Math.exp(-3.4 * dt);
+      this.dragPitchOffset = THREE.MathUtils.lerp(this.dragPitchOffset, 0, pitchDecay);
+
+      if (this.orbitTargetDeg !== null) {
+        const diff = this.orbitTargetDeg - this.orbitAngleDeg;
+        if (Math.abs(diff) < 0.25) {
+          this.orbitAngleDeg = ((this.orbitTargetDeg % 360) + 360) % 360;
+          this.orbitTargetDeg = null;
+        } else {
+          this.orbitAngleDeg += diff * (1 - Math.exp(-7.5 * dt));
+        }
+      } else if (Math.abs(this.orbitVelDeg) > 22.0) {
+        this.orbitAngleDeg += this.orbitVelDeg * dt;
+        this.orbitVelDeg *= Math.exp(-6.2 * dt);
+      } else if (!this.demoMode && this.activePose !== 'spin') {
+        // Magnetic detent to nearest crisp 45° canonical view after drag stops -> ZERO stationary ghosting!
+        this.orbitVelDeg = 0;
+        const nearest = Math.round(this.orbitAngleDeg / 45) * 45;
+        if (Math.abs(nearest - this.orbitAngleDeg) > 0.15) {
+          this.orbitTargetDeg = nearest;
+        }
+      } else {
+        this.orbitVelDeg = 0;
+      }
     }
 
     if (this.headpatTimer > 0) this.headpatTimer = Math.max(0, this.headpatTimer - dt);
@@ -1574,49 +1782,65 @@ export class HaerinCustom3DEngine {
       }
     }
 
-    // Smooth 3-Point Luminous Studio Lighting + Subtle Mood Tint Transitions
+    // 4-Mode Real-Time Floral Conservatory Lighting Interpolation
     const eff: AvatarEmotion = this.isThinking ? 'thinking' : this.activeEmotion;
     const pal = EMOTION_PALETTE[eff] ?? EMOTION_PALETTE.warm;
-    const lcfg = STUDIO_LIGHTS[this.lightMode] ?? STUDIO_LIGHTS.studio;
-    const colA = 1 - Math.exp(-3.6 * dt);
+    const lcfg = CONSERVATORY_LIGHTS[this.lightMode] ?? CONSERVATORY_LIGHTS.morning;
+    const colA = 1 - Math.exp(-3.8 * dt);
 
     const targetRim = new THREE.Color(lcfg.rimColor).lerp(
       new THREE.Color(this.headpatTimer > 0 ? 0xffa8d8 : pal.rim),
-      this.lightMode === 'daylight' ? 0.22 : 0.42,
+      this.lightMode === 'morning' ? 0.16 : 0.28,
     );
-    const moodTintWeight = this.lightMode === 'daylight' ? 0.08 : this.lightMode === 'sunset' ? 0.14 : 0.26;
-    const targetSkyTop = new THREE.Color(lcfg.skyTop).lerp(new THREE.Color(pal.skyTop), moodTintWeight);
-    const targetSkyMid = new THREE.Color(lcfg.skyMid).lerp(new THREE.Color(pal.skyMid), moodTintWeight);
-    const targetSkyBot = new THREE.Color(lcfg.skyBot).lerp(new THREE.Color(pal.skyBot), moodTintWeight);
 
-    this.curRim.lerp(targetRim, colA);
-    this.curSkyTop.lerp(targetSkyTop, colA);
-    this.curSkyMid.lerp(targetSkyMid, colA);
-    this.curSkyBot.lerp(targetSkyBot, colA);
-    this.curAuraColor.lerp(new THREE.Color(lcfg.auraColor), colA);
+    this.curBgTint.lerp(new THREE.Color(lcfg.bgTint), colA);
+    this.curShadowTint.lerp(new THREE.Color(lcfg.shadowTint), colA);
+    this.curSunColor.lerp(new THREE.Color(lcfg.sunColor), colA);
+    this.curAmbientTint.lerp(new THREE.Color(lcfg.ambientTint), colA);
     this.curKeyColor.lerp(new THREE.Color(lcfg.keyColor), colA);
-    this.curStarColor.lerp(new THREE.Color(lcfg.starColor), colA);
-    this.curAuraStrength = THREE.MathUtils.lerp(this.curAuraStrength, lcfg.auraStrength, colA);
+    this.curRim.lerp(targetRim, colA);
+    this.curPetalColor.lerp(new THREE.Color(lcfg.petalColor), colA);
+    this.curFireflyColor.lerp(new THREE.Color(lcfg.fireflyColor), colA);
+
+    this.curBgExposure = THREE.MathUtils.lerp(this.curBgExposure, lcfg.bgExposure, colA);
     this.curBeamStrength = THREE.MathUtils.lerp(this.curBeamStrength, lcfg.beamStrength, colA);
+    this.curVignette = THREE.MathUtils.lerp(this.curVignette, lcfg.vignetteStrength, colA);
     this.curKeyStrength = THREE.MathUtils.lerp(this.curKeyStrength, lcfg.keyStrength, colA);
     this.curRimStrength = THREE.MathUtils.lerp(this.curRimStrength, lcfg.rimStrength, colA);
-    this.curHaloOpacity = THREE.MathUtils.lerp(this.curHaloOpacity, lcfg.haloOpacity, colA);
-    this.curStarOpacity = THREE.MathUtils.lerp(this.curStarOpacity, lcfg.starOpacity, colA);
+    this.curPetalOpacity = THREE.MathUtils.lerp(this.curPetalOpacity, lcfg.petalOpacity, colA);
+    this.curFireflyOpacity = THREE.MathUtils.lerp(this.curFireflyOpacity, lcfg.fireflyOpacity, colA);
 
-    this.skyUniforms.uTop.value.copy(this.curSkyTop);
-    this.skyUniforms.uMid.value.copy(this.curSkyMid);
-    this.skyUniforms.uBot.value.copy(this.curSkyBot);
-    this.skyUniforms.uAuraColor.value.copy(this.curAuraColor);
-    this.skyUniforms.uAuraStrength.value = this.curAuraStrength;
-    this.skyUniforms.uBeamStrength.value = this.curBeamStrength;
-    this.skyUniforms.uTime.value = t;
-    this.haloMat.color.copy(this.curRim);
-    this.haloMat.opacity = this.curHaloOpacity;
-    this.haloRing.rotation.z = t * 0.075;
-    this.starMat.color.copy(this.curStarColor);
-    this.starMat.opacity = this.curStarOpacity;
-    this.starPoints.rotation.y = Math.sin(t * 0.14) * 0.16;
-    this.starPoints.position.y = Math.sin(t * 0.35) * 0.06;
+    this.bgUniforms.uBgTint.value.copy(this.curBgTint);
+    this.bgUniforms.uBgExposure.value = this.curBgExposure;
+    this.bgUniforms.uShadowTint.value.copy(this.curShadowTint);
+    this.bgUniforms.uSunColor.value.copy(this.curSunColor);
+    this.bgUniforms.uBeamStrength.value = this.curBeamStrength;
+    this.bgUniforms.uVignetteStrength.value = this.curVignette;
+    this.bgUniforms.uTime.value = t;
+    this.bgUniforms.uParallax.value.set(
+      this.pointerX + Math.sin(THREE.MathUtils.degToRad(this.orbitAngleDeg)) * 0.4,
+      this.pointerY * 0.7,
+    );
+
+    // Animate drifting petals (downward breeze) and nocturnal fireflies (gentle float)
+    this.petalMat.color.copy(this.curPetalColor);
+    this.petalMat.opacity = this.curPetalOpacity;
+    if (this.curPetalOpacity > 0.02) {
+      const pAttr = this.petalPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < pAttr.count; i++) {
+        let px = pAttr.getX(i) + (0.08 + Math.sin(t * 0.9 + i) * 0.05) * dt;
+        let py = pAttr.getY(i) - (0.14 + (i % 5) * 0.025) * dt;
+        if (py < -1.7) py = 1.7;
+        if (px > 2.4) px = -2.4;
+        pAttr.setXY(i, px, py);
+      }
+      pAttr.needsUpdate = true;
+    }
+
+    this.fireflyMat.color.copy(this.curFireflyColor);
+    this.fireflyMat.opacity = this.curFireflyOpacity * (0.85 + 0.15 * Math.sin(t * 2.1));
+    this.fireflyPoints.rotation.y = Math.sin(t * 0.14) * 0.14;
+    this.fireflyPoints.position.y = Math.sin(t * 0.4) * 0.05;
 
     // Update burst hearts/sparkles
     for (let i = this.bursts.length - 1; i >= 0; i--) {
@@ -1633,15 +1857,28 @@ export class HaerinCustom3DEngine {
       }
     }
 
-    // Update Live2D Character Mesh Uniforms
+    // Update Live2D Character Mesh OR Real .GLB Model
     if (this.charUniforms && this.charMesh) {
       this.updateLive2DState(dt, lip, pal);
+    } else if (this.glbRoot) {
+      this.glbHemiLight.color.copy(this.curKeyColor);
+      this.glbKeyLight.color.copy(this.curSunColor);
+      this.glbRimLight.color.copy(this.curRim);
+      if (this.activePose === 'spin') {
+        const pU = Math.min(1, this.poseTimer / this.poseDuration);
+        this.orbitAngleDeg = this.spinBaseAngleDeg + smooth01(pU) * 360;
+      }
+      this.charGroup.rotation.y = -THREE.MathUtils.degToRad(this.orbitAngleDeg);
+      this.charGroup.rotation.x = this.dragPitchOffset * 0.45;
+      this.charGroup.position.y = Math.sin(t * 1.55) * 0.015;
     }
 
-    // Smooth camera preset glide + silky 2.5D Live2D parallax camera offset!
+    this.reportOrbitIfChanged();
+
+    // Smooth camera glide + subtle 2.5D pointer parallax
     const camA = 1 - Math.exp(-4.8 * dt);
-    const camOffX = this.pointerX * 0.055 + this.dragYawOffset * 0.28 + this.poseCamX;
-    const camOffY = this.pointerY * 0.035 + this.dragPitchOffset * 0.15 + this.poseCamY;
+    const camOffX = this.pointerX * 0.048 + this.poseCamX;
+    const camOffY = this.pointerY * 0.028 + this.poseCamY;
     this.camera.position.x = THREE.MathUtils.lerp(this.camera.position.x, this.camPosTarget.x + camOffX, camA);
     this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, this.camPosTarget.y + camOffY, camA);
     this.camera.position.z = THREE.MathUtils.lerp(this.camera.position.z, this.camPosTarget.z, camA);
@@ -1655,18 +1892,39 @@ export class HaerinCustom3DEngine {
     const u = this.charUniforms!;
     const t = this.elapsed;
 
-    // Autonomous natural human eye saccades when pointer is idle (eliminates dead frozen stare!)
+    // 1) Resolve 360° Spin showcase or active drag turntable angle
+    if (this.activePose === 'spin') {
+      const pU = Math.min(1, this.poseTimer / this.poseDuration);
+      this.orbitAngleDeg = this.spinBaseAngleDeg + smooth01(pU) * 360;
+    }
+
+    const normDeg = ((this.orbitAngleDeg % 360) + 360) % 360;
+    const idxA = Math.floor(normDeg / 45) % 8;
+    const idxB = (idxA + 1) % 8;
+    const localT = (normDeg - idxA * 45) / 45;
+    // Ultra-tight 6° cross-dissolve strictly across sector midpoints: 100% ghost-free views!
+    const viewBlend = smooth01((localT - 0.43) / 0.14);
+    const shiftWeight = Math.sin(viewBlend * Math.PI);
+    const shiftA = -0.014 * shiftWeight;
+    const shiftB = 0.014 * shiftWeight;
+    // Subtle 3D card micro-yaw within each 45° sector so dragging between stops feels physically solid
+    const sectorBiasDeg = localT < 0.5 ? localT * 45 : (localT - 1) * 45;
+    const sectorYawOffset = THREE.MathUtils.degToRad(-sectorBiasDeg * 0.22 * (1 - shiftWeight * 0.85));
+
+    const distFromFrontDeg = Math.abs(shortestAngleDeltaDeg(0, normDeg));
+    const faceRigWeight = 1.0 - smooth01((distFromFrontDeg - 8.0) / 14.0);
+
+    // 2) Autonomous human saccades & breathing
     this.pointerIdleTimer += dt;
     this.saccadeTimer -= dt;
     if (this.saccadeTimer <= 0) {
-      // 60% of the time look warmly right back at the user; 40% make a subtle lively micro-glance!
-      if (Math.random() < 0.58) {
+      if (Math.random() < 0.62) {
         this.saccadeX = (Math.random() - 0.5) * 0.14;
         this.saccadeY = (Math.random() - 0.5) * 0.10;
         this.saccadeTimer = 1.8 + Math.random() * 2.2;
       } else {
-        this.saccadeX = (Math.random() - 0.5) * 0.62;
-        this.saccadeY = (Math.random() - 0.35) * 0.36;
+        this.saccadeX = (Math.random() - 0.5) * 0.56;
+        this.saccadeY = (Math.random() - 0.35) * 0.32;
         this.saccadeTimer = 0.85 + Math.random() * 1.1;
       }
     }
@@ -1674,26 +1932,24 @@ export class HaerinCustom3DEngine {
     const liveLookX = this.pointerX * pointerWeight + this.saccadeX * (1.0 - pointerWeight * 0.72);
     const liveLookY = this.pointerY * pointerWeight + this.saccadeY * (1.0 - pointerWeight * 0.72);
 
-    // 1) Organic Multi-Harmonic Human Breathing & Alive Idle Life (Zero robotic loops!)
-    const deepSigh = Math.pow(Math.max(0, Math.sin(t * 0.34)), 6) * 0.45;
-    const breathWave = Math.sin(t * 1.55) * 0.85 + Math.sin(t * 0.77 + 0.9) * 0.18 + deepSigh;
+    const deepSigh = Math.pow(Math.max(0, Math.sin(t * 0.34)), 6) * 0.40;
+    const breathWave = Math.sin(t * 1.55) * 0.82 + Math.sin(t * 0.77 + 0.9) * 0.18 + deepSigh;
 
-    const idleHeadYaw = Math.sin(t * 0.47) * 0.10 + Math.sin(t * 1.03 + 0.8) * 0.035;
-    const idleHeadPitch = Math.sin(t * 0.62) * 0.055 + Math.cos(t * 0.31) * 0.035;
-    const idleHeadRoll = Math.sin(t * 0.58) * 0.044 + Math.cos(t * 0.27) * 0.022;
+    const idleHeadYaw = Math.sin(t * 0.47) * 0.09 + Math.sin(t * 1.03 + 0.8) * 0.03;
+    const idleHeadPitch = Math.sin(t * 0.62) * 0.05 + Math.cos(t * 0.31) * 0.03;
+    const idleHeadRoll = Math.sin(t * 0.58) * 0.04 + Math.cos(t * 0.27) * 0.02;
 
-    let targetYaw = THREE.MathUtils.clamp(liveLookX * 0.32 + idleHeadYaw + this.dragYawOffset * 0.72, -0.65, 0.65);
-    let targetPitch = THREE.MathUtils.clamp(liveLookY * 0.22 + idleHeadPitch + this.dragPitchOffset * 0.62, -0.45, 0.45);
-    let targetRoll = idleHeadRoll - liveLookX * 0.032;
-    let bodySway = Math.sin(t * 0.54) * 0.24 + Math.sin(t * 1.11 + 0.4) * 0.07;
-    let bodyBounce = Math.sin(t * 1.18) * 0.028 + deepSigh * 0.04;
+    let targetYaw = THREE.MathUtils.clamp(liveLookX * 0.28 + idleHeadYaw, -0.55, 0.55);
+    let targetPitch = THREE.MathUtils.clamp(liveLookY * 0.20 + idleHeadPitch + this.dragPitchOffset * 0.62, -0.42, 0.42);
+    let targetRoll = idleHeadRoll - liveLookX * 0.028;
+    let bodySway = Math.sin(t * 0.54) * 0.22 + Math.sin(t * 1.11 + 0.4) * 0.06;
+    let bodyBounce = Math.sin(t * 1.18) * 0.024 + deepSigh * 0.035;
 
-    // Autonomous organic arm/shoulder rest flow (subtle continuous natural life!)
-    let targetArmLiftL = Math.sin(t * 0.62 + 0.3) * 0.12 + deepSigh * 0.18;
-    let targetArmLiftR = Math.sin(t * 0.57 + 1.9) * 0.12 + deepSigh * 0.18;
-    let targetArmSwayL = Math.sin(t * 0.49) * 0.16 + bodySway * 0.22;
-    let targetArmSwayR = Math.sin(t * 0.53 + 1.4) * 0.16 + bodySway * 0.22;
-    let targetShoulderLift = breathWave * 0.32 + deepSigh * 0.55;
+    let targetArmLiftL = Math.sin(t * 0.62 + 0.3) * 0.10 + deepSigh * 0.15;
+    let targetArmLiftR = Math.sin(t * 0.57 + 1.9) * 0.10 + deepSigh * 0.15;
+    let targetArmSwayL = Math.sin(t * 0.49) * 0.14 + bodySway * 0.20;
+    let targetArmSwayR = Math.sin(t * 0.53 + 1.4) * 0.14 + bodySway * 0.20;
+    let targetShoulderLift = breathWave * 0.28 + deepSigh * 0.45;
 
     let smileTarget = pal.smile;
     let blushTarget = pal.blush;
@@ -1704,11 +1960,10 @@ export class HaerinCustom3DEngine {
     let eyeOpenTarget = pal.eyeOpen;
     let autoMouthOpen = pal.mouthAutoOpen;
     let autoMouthWidth = pal.mouthAutoWidth;
-    // CRITICAL: happyEyes (^ ^ closed smile) stays strictly 0 outside peak Headpat so eyes NEVER droop half-shut!
     let happyEyesTarget = 0;
 
-    // 1b) Autonomous Human Micro-Choreography Director (runs automatically so user NEVER has to trigger poses!)
-    if (!this.activePose && !this.isDragging && !lip.isSpeaking) {
+    // Autonomous micro-choreography when facing camera
+    if (!this.activePose && !this.isDragging && !lip.isSpeaking && faceRigWeight > 0.5) {
       if (this.autoMotionKind !== 'none') {
         this.autoMotionTimer += dt;
         const aU = Math.min(1, this.autoMotionTimer / this.autoMotionDuration);
@@ -1716,73 +1971,54 @@ export class HaerinCustom3DEngine {
         const side = this.autoMotionSide;
 
         if (this.autoMotionKind === 'welcome_greet') {
-          // Silky natural first-load greeting: soft bow-nod + gentle hand wave lift + warm welcoming smile
           const waveSwing = Math.sin(aU * Math.PI * 3.0);
-          targetPitch -= Math.sin(Math.min(1, aU * 1.8) * Math.PI) * 0.14 * aEnv;
-          targetRoll += 0.055 * aEnv;
-          bodySway += 0.24 * aEnv;
-          targetArmLiftR += (0.72 + waveSwing * 0.22) * aEnv;
-          targetArmSwayR += waveSwing * 0.65 * aEnv;
-          targetArmLiftL += 0.16 * aEnv;
-          targetShoulderLift += 0.25 * aEnv;
-          smileTarget = Math.max(smileTarget, 0.78);
-          browUpTarget = Math.max(browUpTarget, 0.24);
-        } else if (this.autoMotionKind === 'posture_shift') {
-          // Relaxed human weight shift with complementary shoulder & arm settle
-          bodySway += side * 0.34 * aEnv;
-          targetRoll -= side * 0.036 * aEnv;
-          targetYaw += side * 0.10 * aEnv;
-          targetArmLiftL += (side < 0 ? 0.34 : -0.10) * aEnv;
-          targetArmLiftR += (side > 0 ? 0.34 : -0.10) * aEnv;
-          targetArmSwayL += side * 0.36 * aEnv;
-          targetArmSwayR += side * 0.36 * aEnv;
+          targetPitch -= Math.sin(Math.min(1, aU * 1.8) * Math.PI) * 0.13 * aEnv;
+          targetRoll += 0.05 * aEnv;
+          bodySway += 0.20 * aEnv;
+          targetArmLiftR += (0.66 + waveSwing * 0.20) * aEnv;
+          targetArmSwayR += waveSwing * 0.58 * aEnv;
+          targetArmLiftL += 0.14 * aEnv;
           targetShoulderLift += 0.22 * aEnv;
-        } else if (this.autoMotionKind === 'curious_tilt') {
-          // Signature Haerin soft head tilt + subtle attentive arm poise + gentle smile
-          targetRoll += side * 0.068 * aEnv;
-          targetYaw -= side * 0.12 * aEnv;
-          targetPitch += 0.05 * aEnv;
-          bodySway += side * 0.16 * aEnv;
-          targetArmLiftL += (side > 0 ? 0.30 : 0.12) * aEnv;
-          targetArmLiftR += (side < 0 ? 0.30 : 0.12) * aEnv;
-          targetArmSwayL -= side * 0.22 * aEnv;
-          targetArmSwayR -= side * 0.22 * aEnv;
-          browUpTarget = Math.max(browUpTarget, 0.24 * aEnv);
-          smileTarget = Math.max(smileTarget, 0.62);
-        } else if (this.autoMotionKind === 'gentle_glance') {
-          // Thoughtful natural glance aside, then warm eye contact return
-          const glanceCurve = Math.sin(aU * Math.PI);
-          targetYaw += side * 0.22 * glanceCurve;
-          targetPitch += 0.07 * glanceCurve;
-          targetRoll += side * 0.032 * glanceCurve;
-          targetArmSwayL += side * 0.24 * aEnv;
-          targetArmSwayR += side * 0.24 * aEnv;
-        } else if (this.autoMotionKind === 'warm_settle') {
-          // Calm breathy shoulder lift & gentle exhale settle
-          const breathArc = Math.sin(aU * Math.PI);
-          targetShoulderLift += breathArc * 0.62;
-          bodyBounce += breathArc * 0.09;
-          targetPitch -= (aU > 0.55 ? (aU - 0.55) * 0.14 : 0) * aEnv;
-          targetArmLiftL += breathArc * 0.26;
-          targetArmLiftR += breathArc * 0.26;
-          smileTarget = Math.max(smileTarget, 0.58);
-        } else if (this.autoMotionKind === 'soft_acknowledge') {
-          // Attentive slight lean-in + warm subtle nod + welcoming open arm gesture
-          const nod = Math.sin(aU * Math.PI * 2.0);
-          targetPitch -= Math.max(0, nod) * 0.12 * aEnv;
-          bodyBounce += 0.10 * aEnv;
-          targetArmLiftL += 0.28 * aEnv;
-          targetArmLiftR += 0.36 * aEnv;
-          targetArmSwayL -= 0.26 * aEnv;
-          targetArmSwayR += 0.26 * aEnv;
-          smileTarget = Math.max(smileTarget, 0.70);
+          smileTarget = Math.max(smileTarget, 0.72);
           browUpTarget = Math.max(browUpTarget, 0.22);
+        } else if (this.autoMotionKind === 'posture_shift') {
+          bodySway += side * 0.30 * aEnv;
+          targetRoll -= side * 0.032 * aEnv;
+          targetYaw += side * 0.09 * aEnv;
+          targetArmLiftL += (side < 0 ? 0.30 : -0.08) * aEnv;
+          targetArmLiftR += (side > 0 ? 0.30 : -0.08) * aEnv;
+          targetArmSwayL += side * 0.30 * aEnv;
+          targetArmSwayR += side * 0.30 * aEnv;
+          targetShoulderLift += 0.20 * aEnv;
+        } else if (this.autoMotionKind === 'curious_tilt') {
+          targetRoll += side * 0.062 * aEnv;
+          targetYaw -= side * 0.10 * aEnv;
+          targetPitch += 0.045 * aEnv;
+          bodySway += side * 0.14 * aEnv;
+          browUpTarget = Math.max(browUpTarget, 0.22 * aEnv);
+          smileTarget = Math.max(smileTarget, 0.60);
+        } else if (this.autoMotionKind === 'gentle_glance') {
+          const glanceCurve = Math.sin(aU * Math.PI);
+          targetYaw += side * 0.18 * glanceCurve;
+          targetPitch += 0.06 * glanceCurve;
+          targetRoll += side * 0.03 * glanceCurve;
+        } else if (this.autoMotionKind === 'warm_settle') {
+          const breathArc = Math.sin(aU * Math.PI);
+          targetShoulderLift += breathArc * 0.54;
+          bodyBounce += breathArc * 0.08;
+          smileTarget = Math.max(smileTarget, 0.56);
+        } else if (this.autoMotionKind === 'soft_acknowledge') {
+          const nod = Math.sin(aU * Math.PI * 2.0);
+          targetPitch -= Math.max(0, nod) * 0.11 * aEnv;
+          bodyBounce += 0.08 * aEnv;
+          smileTarget = Math.max(smileTarget, 0.68);
+          browUpTarget = Math.max(browUpTarget, 0.20);
         }
 
         if (aU >= 1) {
           this.autoMotionKind = 'none';
           this.autoMotionTimer = 0;
-          this.autoMotionCooldown = 3.6 + Math.random() * 4.4;
+          this.autoMotionCooldown = 3.8 + Math.random() * 4.4;
         }
       } else {
         this.autoMotionCooldown -= dt;
@@ -1802,7 +2038,6 @@ export class HaerinCustom3DEngine {
       }
     }
 
-    // Attentive Listening Presence while user speaks into Mic
     if (this.isListening && !lip.isSpeaking) {
       this.listenNodTimer -= dt;
       if (this.listenNodTimer <= 0) {
@@ -1811,46 +2046,29 @@ export class HaerinCustom3DEngine {
         this.microGestureDuration = 1.15;
         this.listenNodTimer = 2.4 + Math.random() * 1.4;
       }
-      targetPitch -= 0.04;
-      targetRoll += Math.sin(t * 1.1) * 0.035;
-      bodyBounce += 0.08;
-      targetArmLiftL += 0.20;
-      targetArmLiftR += 0.24;
-      targetShoulderLift += 0.18;
-      browUpTarget = Math.max(browUpTarget, 0.22);
-      smileTarget = Math.max(smileTarget, 0.56);
+      targetPitch -= 0.035;
+      targetRoll += Math.sin(t * 1.1) * 0.032;
+      bodyBounce += 0.07;
+      browUpTarget = Math.max(browUpTarget, 0.20);
+      smileTarget = Math.max(smileTarget, 0.54);
     }
 
     if (this.isThinking) {
-      targetRoll -= 0.065;
-      targetPitch += 0.18;
-      targetYaw += 0.22;
-      targetArmLiftR += 0.44;
-      targetArmSwayR -= 0.28;
-      targetShoulderLift += 0.24;
+      targetRoll -= 0.06;
+      targetPitch += 0.16;
+      targetYaw += 0.18;
     } else if (this.activeEmotion === 'skeptical') {
-      targetRoll += 0.068;
-      targetYaw -= 0.16;
-      targetArmLiftL += 0.26;
-      targetArmSwayL -= 0.22;
+      targetRoll += 0.062;
+      targetYaw -= 0.14;
     } else if (this.activeEmotion === 'concerned') {
-      targetRoll -= 0.052;
-      targetPitch -= 0.08;
-      bodyBounce -= 0.03;
-      targetArmLiftL += 0.22;
-      targetArmLiftR += 0.22;
-      targetShoulderLift += 0.28;
+      targetRoll -= 0.048;
+      targetPitch -= 0.07;
     } else if (this.activeEmotion === 'surprised') {
-      targetPitch += 0.10;
-      bodyBounce += 0.12;
-      targetArmLiftL += 0.48;
-      targetArmLiftR += 0.48;
-      targetShoulderLift += 0.42;
+      targetPitch += 0.09;
+      bodyBounce += 0.10;
     } else if (this.activeEmotion === 'happy') {
-      targetRoll += Math.sin(t * 2.0) * 0.032;
-      bodyBounce += Math.abs(Math.sin(t * 2.0)) * 0.07;
-      targetArmLiftL += 0.24 + Math.sin(t * 2.0) * 0.12;
-      targetArmLiftR += 0.24 + Math.cos(t * 2.0) * 0.12;
+      targetRoll += Math.sin(t * 2.0) * 0.03;
+      bodyBounce += Math.abs(Math.sin(t * 2.0)) * 0.06;
     }
 
     let targetPoseCamX = 0;
@@ -1859,109 +2077,84 @@ export class HaerinCustom3DEngine {
 
     if (this.activePose) {
       const pU = Math.min(1, this.poseTimer / this.poseDuration);
-      // Ultra-silky C2 quintic envelope: 0 velocity & 0 acceleration at pose start and end!
       const env = poseEnvelope(pU, 0.20, 0.26);
       const localT = this.poseTimer;
 
       if (this.activePose === 'headpat') {
-        // Shy affectionate tilt toward the pat + gentle rhythmic pleased sway + silky ^ ^ smile
         const swayPhase = Math.sin(localT * 2.9);
-        targetRoll += (-0.055 + swayPhase * 0.042) * env;
-        targetPitch -= 0.13 * env;
-        bodySway += swayPhase * 0.26 * env;
-        bodyBounce += (0.08 + Math.sin(localT * 2.9) * 0.06) * env;
-        targetArmLiftL += (0.34 + swayPhase * 0.12) * env;
-        targetArmLiftR += (0.34 - swayPhase * 0.12) * env;
-        targetShoulderLift += 0.36 * env;
+        targetRoll += (-0.05 + swayPhase * 0.038) * env;
+        targetPitch -= 0.11 * env;
+        bodySway += swayPhase * 0.24 * env;
+        bodyBounce += (0.07 + Math.sin(localT * 2.9) * 0.05) * env;
         happyEyesTarget = pU > 0.10 && pU < 0.84 ? 1.0 : 0.0;
-        smileTarget = 0.94;
-        blushTarget = 0.60 * env;
+        smileTarget = 0.90;
+        blushTarget = 0.56 * env;
         browSkepTarget = 0;
         browConcernTarget = 0;
-        browUpTarget = 0.22;
+        browUpTarget = 0.20;
         autoMouthOpen = 0.0;
       } else if (this.activePose === 'greeting') {
-        // Graceful welcoming nod-bow -> rising warm eye-contact sway & soft hand wave!
         const bowCurve = Math.sin(Math.min(1, pU * 2.1) * Math.PI);
         const waveSwing = Math.sin(pU * Math.PI * 4.0);
-        targetPitch -= bowCurve * 0.20 * env;
-        targetRoll += (0.055 * Math.sin(pU * Math.PI * 2.0)) * env;
-        targetYaw += Math.sin(pU * Math.PI * 2.0) * 0.14 * env;
-        bodySway += Math.sin(pU * Math.PI * 2.0) * 0.36 * env;
-        bodyBounce += (0.12 - bowCurve * 0.10) * env;
-        targetArmLiftR += (0.78 + waveSwing * 0.18) * env;
-        targetArmSwayR += waveSwing * 0.72 * env;
-        targetArmLiftL += 0.20 * env;
-        smileTarget = 0.90;
-        eyeOpenTarget = 0.34;
-        browUpTarget = 0.34;
-        blushTarget = Math.max(blushTarget, 0.22 * env);
+        targetPitch -= bowCurve * 0.18 * env;
+        targetRoll += (0.05 * Math.sin(pU * Math.PI * 2.0)) * env;
+        bodySway += Math.sin(pU * Math.PI * 2.0) * 0.30 * env;
+        bodyBounce += (0.10 - bowCurve * 0.08) * env;
+        targetArmLiftR += (0.72 + waveSwing * 0.16) * env;
+        targetArmSwayR += waveSwing * 0.62 * env;
+        smileTarget = 0.86;
+        eyeOpenTarget = 0.32;
+        browUpTarget = 0.30;
+        blushTarget = Math.max(blushTarget, 0.20 * env);
         autoMouthOpen = 0.0;
       } else if (this.activePose === 'peace') {
-        // Joyful buoyant double-hop rhythm + playful tilt + bright happy arm lift!
         const hop = Math.pow(Math.sin(pU * Math.PI * 2.0), 2);
-        targetRoll += (-0.075 + Math.sin(pU * Math.PI * 2.0) * 0.05) * env;
-        targetPitch += hop * 0.09 * env;
-        bodySway += Math.sin(pU * Math.PI * 2.0) * 0.30 * env;
-        bodyBounce += hop * 0.30 * env;
-        targetArmLiftL += (0.58 + hop * 0.24) * env;
-        targetArmLiftR += (0.58 + hop * 0.24) * env;
-        targetArmSwayL -= 0.34 * env;
-        targetArmSwayR += 0.34 * env;
-        smileTarget = 0.96;
-        eyeOpenTarget = 0.38;
-        browUpTarget = 0.38;
-        blushTarget = 0.30 * env;
+        targetRoll += (-0.068 + Math.sin(pU * Math.PI * 2.0) * 0.045) * env;
+        targetPitch += hop * 0.08 * env;
+        bodySway += Math.sin(pU * Math.PI * 2.0) * 0.26 * env;
+        bodyBounce += hop * 0.26 * env;
+        targetArmLiftL += (0.52 + hop * 0.20) * env;
+        targetArmLiftR += (0.52 + hop * 0.20) * env;
+        smileTarget = 0.92;
+        eyeOpenTarget = 0.34;
+        browUpTarget = 0.34;
+        blushTarget = 0.28 * env;
         autoMouthOpen = 0.0;
       } else if (this.activePose === 'model') {
-        // Confident K-pop / Haerin editorial charm: slow poised 3/4 turn, tilted gaze & subtle knowing smile!
         const poise = poseEnvelope(pU, 0.26, 0.28);
-        targetYaw += 0.34 * poise;
-        targetRoll -= 0.068 * poise;
-        targetPitch -= 0.05 * poise;
-        bodySway -= 0.28 * poise;
-        targetPoseCamX = 0.08 * poise;
-        smileTarget = Math.max(smileTarget, 0.68);
-        browUpTarget = Math.max(browUpTarget, 0.22);
-      } else if (this.activePose === 'spin') {
-        // Liquid-silk figure-8 2.5D spatial parallax & flowing hair-wave showcase!
-        const phase = pU * Math.PI * 2.0;
-        targetYaw += Math.sin(phase) * 0.48 * env;
-        targetPitch += Math.sin(phase * 2.0) * 0.14 * env;
-        targetRoll += Math.cos(phase) * 0.045 * env;
-        bodySway += Math.sin(phase) * 0.46 * env;
-        targetPoseCamX = Math.sin(phase) * 0.16 * env;
-        targetPoseCamY = Math.sin(phase * 2.0) * 0.04 * env;
-        smileTarget = Math.max(smileTarget, 0.72);
+        targetYaw += 0.30 * poise;
+        targetRoll -= 0.06 * poise;
+        bodySway -= 0.24 * poise;
+        targetPoseCamX = 0.07 * poise;
+        smileTarget = Math.max(smileTarget, 0.66);
+        browUpTarget = Math.max(browUpTarget, 0.20);
       } else if (this.activePose === 'dance') {
-        // Fluid NewJeans-style 4-beat rhythmic pop groove (velvety sin/sin² waves, zero jagged snaps!)
         const beat = Math.sin(localT * 4.2);
         const bounce = Math.pow(Math.sin(localT * 4.2), 2);
-        bodySway = beat * 0.78 * env;
-        targetRoll = beat * 0.082 * env;
-        targetYaw += beat * 0.18 * env;
-        targetPitch += (bounce - 0.35) * 0.12 * env;
-        bodyBounce = bounce * 0.36 * env;
-        smileTarget = 0.92;
-        browUpTarget = 0.30;
-        blushTarget = 0.26 * env;
+        bodySway = beat * 0.68 * env;
+        targetRoll = beat * 0.07 * env;
+        targetYaw += beat * 0.16 * env;
+        targetPitch += (bounce - 0.35) * 0.10 * env;
+        bodyBounce = bounce * 0.30 * env;
+        smileTarget = 0.88;
+        browUpTarget = 0.28;
+        blushTarget = 0.24 * env;
         autoMouthOpen = 0.0;
       } else if (this.activePose === 'shoot') {
-        // Playful Korean idol wink: silky tilt + smooth right-eye wink hold + sweet smile!
         const winkEnv = poseEnvelope(pU, 0.16, 0.24);
         winkHoldTarget = winkEnv;
-        targetRoll += 0.075 * env;
-        targetYaw -= 0.20 * env;
-        bodySway += 0.22 * env;
-        bodyBounce += 0.10 * env;
-        smileTarget = 0.92;
-        browUpTarget = 0.28;
-        blushTarget = 0.30 * env;
+        targetRoll += 0.068 * env;
+        targetYaw -= 0.16 * env;
+        bodySway += 0.20 * env;
+        bodyBounce += 0.08 * env;
+        smileTarget = 0.88;
+        browUpTarget = 0.26;
+        blushTarget = 0.28 * env;
         autoMouthOpen = 0.0;
       }
     }
 
-    // Speech-Driven Conversational Hand, Arm, Shoulder & Head Choreography (100% Automatic!)
+    // Speech-driven choreography
     const rawSpeechEnergy = lip.isSpeaking ? Math.min(1, 0.28 + lip.openness * 1.25) : 0;
     this.smoothSpeechEnergy = THREE.MathUtils.lerp(
       this.smoothSpeechEnergy,
@@ -1981,19 +2174,17 @@ export class HaerinCustom3DEngine {
       const gestureBeat = Math.sin(this.speechGesturePhase);
       const gestureArc = Math.sin(this.speechGesturePhase * 0.63 + 0.7);
 
-      // Conversational open-hand/arm emphasis + natural phrasing sway
-      targetArmLiftL += (0.28 + Math.max(0, gestureBeat) * 0.56) * domL * se;
-      targetArmLiftR += (0.28 + Math.max(0, -gestureBeat * 0.7 + gestureArc * 0.6) * 0.56) * domR * se;
-      targetArmSwayL += (-0.32 * se + gestureArc * 0.44 * se) * domL;
-      targetArmSwayR += (0.32 * se + gestureArc * 0.44 * se) * domR;
-      targetShoulderLift += (0.22 + Math.abs(gestureBeat) * 0.24) * se;
+      targetArmLiftL += (0.24 + Math.max(0, gestureBeat) * 0.48) * domL * se;
+      targetArmLiftR += (0.24 + Math.max(0, -gestureBeat * 0.7 + gestureArc * 0.6) * 0.48) * domR * se;
+      targetArmSwayL += (-0.28 * se + gestureArc * 0.38 * se) * domL;
+      targetArmSwayR += (0.28 * se + gestureArc * 0.38 * se) * domR;
+      targetShoulderLift += (0.20 + Math.abs(gestureBeat) * 0.22) * se;
 
-      // Expressive vocal cadence head/body movement
-      targetPitch += Math.sin(t * 4.4) * (0.055 + se * 0.085);
-      targetYaw += Math.sin(t * 2.1) * 0.085 * se;
-      targetRoll += Math.sin(t * 2.5) * 0.036 * se;
-      bodySway += Math.sin(t * 1.85) * 0.16 * se;
-      bodyBounce += Math.max(0, Math.sin(t * 3.8)) * 0.06 * se;
+      targetPitch += Math.sin(t * 4.4) * (0.05 + se * 0.075);
+      targetYaw += Math.sin(t * 2.1) * 0.075 * se;
+      targetRoll += Math.sin(t * 2.5) * 0.032 * se;
+      bodySway += Math.sin(t * 1.85) * 0.14 * se;
+      bodyBounce += Math.max(0, Math.sin(t * 3.8)) * 0.05 * se;
       eyeOpenTarget = Math.max(eyeOpenTarget, 0.25 + se * 0.14);
     }
 
@@ -2002,25 +2193,17 @@ export class HaerinCustom3DEngine {
       const gU = Math.min(1, this.microGestureTimer / this.microGestureDuration);
       const env = poseEnvelope(gU, 0.20, 0.25);
       if (this.microGesture === 'nod') {
-        targetPitch -= Math.sin(gU * Math.PI * 3.0) * 0.34 * env;
-        targetArmLiftL += 0.22 * env;
-        targetArmLiftR += 0.22 * env;
+        targetPitch -= Math.sin(gU * Math.PI * 3.0) * 0.30 * env;
       } else if (this.microGesture === 'shake_head') {
-        targetYaw += Math.sin(gU * Math.PI * 4.0) * 0.38 * env;
-        targetArmLiftR += 0.42 * env;
-        targetArmSwayR += Math.sin(gU * Math.PI * 4.0) * 0.38 * env;
+        targetYaw += Math.sin(gU * Math.PI * 4.0) * 0.34 * env;
       } else if (this.microGesture === 'tilt') {
-        targetRoll += 0.088 * env;
-        targetArmLiftL += 0.24 * env;
+        targetRoll += 0.08 * env;
       } else if (this.microGesture === 'lean_in') {
-        bodyBounce += 0.20 * env;
-        targetArmLiftL += 0.28 * env;
-        targetArmLiftR += 0.28 * env;
+        bodyBounce += 0.18 * env;
       }
       if (gU >= 1) this.microGesture = 'idle';
     }
 
-    // Velvety exponential damping on ALL body, arm & head channels (ZERO abrupt starts/stops!)
     const prevYaw = this.smoothYaw;
     const prevPitch = this.smoothPitch;
     const headA = 1 - Math.exp(-6.2 * dt);
@@ -2031,25 +2214,24 @@ export class HaerinCustom3DEngine {
     this.smoothRoll = THREE.MathUtils.lerp(this.smoothRoll, targetRoll, headA);
     this.smoothBodySway = THREE.MathUtils.lerp(this.smoothBodySway, bodySway, bodyA);
     this.smoothBodyBounce = THREE.MathUtils.lerp(this.smoothBodyBounce, bodyBounce, bodyA);
-    this.smoothArmLiftL = THREE.MathUtils.lerp(this.smoothArmLiftL, THREE.MathUtils.clamp(targetArmLiftL, -0.6, 1.0), armA);
-    this.smoothArmLiftR = THREE.MathUtils.lerp(this.smoothArmLiftR, THREE.MathUtils.clamp(targetArmLiftR, -0.6, 1.0), armA);
-    this.smoothArmSwayL = THREE.MathUtils.lerp(this.smoothArmSwayL, THREE.MathUtils.clamp(targetArmSwayL, -1.0, 1.0), armA);
-    this.smoothArmSwayR = THREE.MathUtils.lerp(this.smoothArmSwayR, THREE.MathUtils.clamp(targetArmSwayR, -1.0, 1.0), armA);
-    this.smoothShoulderLift = THREE.MathUtils.lerp(this.smoothShoulderLift, THREE.MathUtils.clamp(targetShoulderLift, -0.6, 1.0), armA);
+    this.smoothArmLiftL = THREE.MathUtils.lerp(this.smoothArmLiftL, THREE.MathUtils.clamp(targetArmLiftL, -0.5, 0.9), armA);
+    this.smoothArmLiftR = THREE.MathUtils.lerp(this.smoothArmLiftR, THREE.MathUtils.clamp(targetArmLiftR, -0.5, 0.9), armA);
+    this.smoothArmSwayL = THREE.MathUtils.lerp(this.smoothArmSwayL, THREE.MathUtils.clamp(targetArmSwayL, -0.9, 0.9), armA);
+    this.smoothArmSwayR = THREE.MathUtils.lerp(this.smoothArmSwayR, THREE.MathUtils.clamp(targetArmSwayR, -0.9, 0.9), armA);
+    this.smoothShoulderLift = THREE.MathUtils.lerp(this.smoothShoulderLift, THREE.MathUtils.clamp(targetShoulderLift, -0.5, 0.9), armA);
     this.poseCamX = THREE.MathUtils.lerp(this.poseCamX, targetPoseCamX, bodyA);
     this.poseCamY = THREE.MathUtils.lerp(this.poseCamY, targetPoseCamY, bodyA);
 
-    // 2) Live Critically-Damped Silk Hair Physics driven by head + torso velocity!
     const yawVel = (this.smoothYaw - prevYaw) / Math.max(0.005, dt);
     const pitchVel = (this.smoothPitch - prevPitch) / Math.max(0.005, dt);
     const springK = 28.0;
-    const springD = 6.2;
-    this.hairSwingVel += (-springK * this.hairSwingPos - springD * this.hairSwingVel - yawVel * 0.44 - this.smoothBodySway * 1.4) * dt;
+    const springD = 6.4;
+    this.hairSwingVel += (-springK * this.hairSwingPos - springD * this.hairSwingVel - yawVel * 0.40 - this.smoothBodySway * 1.2) * dt;
     this.hairSwingPos = THREE.MathUtils.clamp(this.hairSwingPos + this.hairSwingVel * dt, -0.85, 0.85);
-    this.hairBounceVel += (-springK * this.hairBouncePos - springD * this.hairBounceVel - pitchVel * 0.30) * dt;
+    this.hairBounceVel += (-springK * this.hairBouncePos - springD * this.hairBounceVel - pitchVel * 0.28) * dt;
     this.hairBouncePos = THREE.MathUtils.clamp(this.hairBouncePos + this.hairBounceVel * dt, -0.85, 0.85);
 
-    // 3) Silky Double-Blinking & Smooth One-Eye Wink!
+    // Double-blinking & wink
     let blinkL = 0;
     let blinkR = 0;
     if (winkHoldTarget > 0.01) {
@@ -2091,29 +2273,19 @@ export class HaerinCustom3DEngine {
     this.smoothBlinkL = THREE.MathUtils.lerp(this.smoothBlinkL, blinkL, blinkA);
     this.smoothBlinkR = THREE.MathUtils.lerp(this.smoothBlinkR, blinkR, blinkA);
 
-    // 4) 60 FPS Single-Mesh 5-Vowel Lip-Sync + Expressive Happy/Surprised Mouth
     const rawOpen = lip.isSpeaking
-      ? Math.min(0.95, lip.openness * 0.90 + lip.aa * 0.36 + lip.oh * 0.22)
+      ? Math.min(0.92, lip.openness * 0.88 + lip.aa * 0.34 + lip.oh * 0.20)
       : autoMouthOpen;
     const wideBias = lip.isSpeaking
-      ? THREE.MathUtils.clamp(0.52 + (lip.ih + lip.ee - lip.ou - lip.oh) * 0.68, 0.12, 1.0)
+      ? THREE.MathUtils.clamp(0.52 + (lip.ih + lip.ee - lip.ou - lip.oh) * 0.65, 0.12, 1.0)
       : autoMouthWidth;
     const lipRate = rawOpen > this.smoothMouthOpen ? 26 : 14;
-    this.smoothMouthOpen = THREE.MathUtils.lerp(
-      this.smoothMouthOpen,
-      rawOpen,
-      1 - Math.exp(-lipRate * dt),
-    );
-    this.smoothMouthWidth = THREE.MathUtils.lerp(
-      this.smoothMouthWidth,
-      wideBias,
-      1 - Math.exp(-16 * dt),
-    );
+    this.smoothMouthOpen = THREE.MathUtils.lerp(this.smoothMouthOpen, rawOpen, 1 - Math.exp(-lipRate * dt));
+    this.smoothMouthWidth = THREE.MathUtils.lerp(this.smoothMouthWidth, wideBias, 1 - Math.exp(-16 * dt));
     if (lip.isSpeaking && this.smoothMouthOpen > 0.14) {
-      browUpTarget = Math.min(1, browUpTarget + (this.smoothMouthOpen - 0.14) * 0.45);
+      browUpTarget = Math.min(1, browUpTarget + (this.smoothMouthOpen - 0.14) * 0.40);
     }
 
-    // 5) Smooth Expressions & Living Iris Gaze Tracking
     const exprA = 1 - Math.exp(-8.5 * dt);
     const happySnapA = 1 - Math.exp(-22.0 * dt);
     this.smoothSmile = THREE.MathUtils.lerp(this.smoothSmile, smileTarget, exprA);
@@ -2126,102 +2298,78 @@ export class HaerinCustom3DEngine {
     this.smoothHappyEyes = THREE.MathUtils.lerp(this.smoothHappyEyes, happyEyesTarget, happySnapA);
 
     const gazeTargetX = this.isThinking
-      ? 0.55
+      ? 0.50
       : this.activeEmotion === 'skeptical'
-        ? 0.42
-        : THREE.MathUtils.clamp(liveLookX * 0.85, -0.9, 0.9);
-    const gazeTargetY = this.isThinking
-      ? 0.46
-      : THREE.MathUtils.clamp(liveLookY * 0.72, -0.8, 0.8);
+        ? 0.38
+        : THREE.MathUtils.clamp(liveLookX * 0.82, -0.88, 0.88);
+    const gazeTargetY = this.isThinking ? 0.42 : THREE.MathUtils.clamp(liveLookY * 0.70, -0.78, 0.78);
     const gazeA = 1 - Math.exp(-12.0 * dt);
     this.smoothGazeX = THREE.MathUtils.lerp(this.smoothGazeX, gazeTargetX, gazeA);
     this.smoothGazeY = THREE.MathUtils.lerp(this.smoothGazeY, gazeTargetY, gazeA);
 
+    // Deterministic ?demo= mode overrides for QA
     if (this.demoMode) {
       if (this.demoMode === 'talk') {
-        this.smoothMouthOpen = 0.68;
+        this.smoothMouthOpen = 0.66;
         this.smoothMouthWidth = 0.52;
-        this.smoothSmile = 0.56;
-        this.smoothBrowUp = 0.34;
-        this.smoothEyeSmile = 0.45;
-        this.smoothEyeOpen = 0.34;
-      } else if (this.demoMode === 'talk_soft') {
-        this.smoothMouthOpen = 0.30;
-        this.smoothMouthWidth = 0.45;
-        this.smoothSmile = 0.50;
-        this.smoothBrowUp = 0.22;
-      } else if (this.demoMode === 'greet') {
-        this.smoothSmile = 0.90;
-        this.smoothMouthOpen = 0.0;
-        this.smoothBrowUp = 0.34;
-        this.smoothBlush = 0.25;
-        this.smoothRoll = 0.06;
-      } else if (this.demoMode === 'happy') {
-        const hp = EMOTION_PALETTE.happy;
-        this.smoothSmile = hp.smile;
-        this.smoothBlush = hp.blush;
-        this.smoothBrowUp = hp.browUp;
-        this.smoothEyeSmile = hp.eyeSmile;
-        this.smoothEyeOpen = hp.eyeOpen;
-        this.smoothMouthOpen = hp.mouthAutoOpen;
-        this.smoothMouthWidth = hp.mouthAutoWidth;
-        this.smoothRoll = 0.04;
-      } else if (this.demoMode === 'concerned') {
-        const cp = EMOTION_PALETTE.concerned;
-        this.smoothSmile = cp.smile;
-        this.smoothBrowConcern = cp.browConcern;
-        this.smoothBrowUp = cp.browUp;
-        this.smoothEyeSmile = 0;
-        this.smoothEyeOpen = cp.eyeOpen;
-        this.smoothMouthOpen = cp.mouthAutoOpen;
-        this.smoothMouthWidth = cp.mouthAutoWidth;
-        this.smoothRoll = -0.05;
-      } else if (this.demoMode === 'surprised') {
-        const sp = EMOTION_PALETTE.surprised;
-        this.smoothSmile = sp.smile;
-        this.smoothBlush = sp.blush;
-        this.smoothBrowUp = sp.browUp;
-        this.smoothEyeSmile = 0;
-        this.smoothEyeOpen = sp.eyeOpen;
-        this.smoothMouthOpen = sp.mouthAutoOpen;
-        this.smoothMouthWidth = sp.mouthAutoWidth;
+        this.smoothSmile = 0.52;
+        this.smoothBrowUp = 0.30;
+        this.smoothEyeSmile = 0.42;
       } else if (this.demoMode === 'blink') {
         this.smoothBlinkL = 1.0;
         this.smoothBlinkR = 1.0;
       } else if (this.demoMode === 'wink') {
         this.smoothBlinkL = 0.0;
         this.smoothBlinkR = 1.0;
-        this.smoothSmile = 0.92;
-        this.smoothEyeSmile = 0.72;
-        this.smoothBlush = 0.32;
-        this.smoothRoll = 0.06;
+        this.smoothSmile = 0.88;
+        this.smoothBlush = 0.28;
+        this.smoothRoll = 0.055;
       } else if (this.demoMode === 'headpat') {
         this.smoothHappyEyes = 1.0;
-        this.smoothSmile = 0.94;
-        this.smoothBlush = 0.62;
+        this.smoothSmile = 0.90;
+        this.smoothBlush = 0.56;
         this.smoothMouthOpen = 0.0;
-        this.smoothRoll = -0.045;
+        this.smoothRoll = -0.04;
         if (!this.demoHeartsSpawned) {
           this.demoHeartsSpawned = true;
           this.spawnReactionBurst('heart', 9);
         }
       } else if (this.demoMode === 'skeptical') {
         this.smoothBrowSkep = 1.0;
-        this.smoothSmile = -0.26;
+        this.smoothSmile = -0.24;
         this.smoothEyeSmile = 0;
-        this.smoothRoll = 0.07;
-        this.smoothGazeX = 0.45;
-      } else if (this.demoMode === 'drag_left') {
-        this.smoothYaw = -0.65;
-        this.smoothPitch = 0.12;
-        this.dragYawOffset = -0.58;
-        this.smoothSmile = 0.48;
+        this.smoothRoll = 0.062;
+        this.smoothGazeX = 0.42;
+      } else if (this.demoMode === 'happy') {
+        const hp = EMOTION_PALETTE.happy;
+        this.smoothSmile = hp.smile;
+        this.smoothBlush = hp.blush;
+        this.smoothBrowUp = hp.browUp;
+        this.smoothEyeSmile = hp.eyeSmile;
+      } else if (this.demoMode === 'concerned') {
+        const cp = EMOTION_PALETTE.concerned;
+        this.smoothSmile = cp.smile;
+        this.smoothBrowConcern = cp.browConcern;
+        this.smoothBrowUp = cp.browUp;
+        this.smoothMouthOpen = cp.mouthAutoOpen;
+      } else if (this.demoMode === 'surprised') {
+        const sp = EMOTION_PALETTE.surprised;
+        this.smoothSmile = sp.smile;
+        this.smoothBrowUp = sp.browUp;
+        this.smoothEyeOpen = sp.eyeOpen;
+        this.smoothMouthOpen = sp.mouthAutoOpen;
       }
     }
 
-    // Subtle rigid 2.5D spatial tilt (ZERO face melting or eye asymmetry when dragged!)
-    this.charGroup.rotation.y = this.smoothYaw * 0.14;
+    this.charGroup.rotation.y = this.smoothYaw * 0.14 * faceRigWeight + sectorYawOffset;
     this.charGroup.rotation.x = -this.smoothPitch * 0.06;
+
+    u.uCharMap.value = this.viewTextures[idxA] ?? this.viewTextures[0];
+    u.uCharMapB.value = this.viewTextures[idxB] ?? this.viewTextures[idxA] ?? this.viewTextures[0];
+    u.uViewBlend.value = viewBlend;
+    u.uViewShiftA.value = shiftA;
+    u.uViewShiftB.value = shiftB;
+    u.uFaceRigWeight.value = faceRigWeight;
 
     u.uTime.value = t;
     u.uBreath.value = breathWave;
@@ -2250,6 +2398,7 @@ export class HaerinCustom3DEngine {
     u.uBrowSkep.value = this.smoothBrowSkep;
     u.uBrowUp.value = this.smoothBrowUp;
     u.uBrowConcern.value = this.smoothBrowConcern;
+    (u.uAmbientTint.value as THREE.Color).copy(this.curAmbientTint);
     (u.uRimColor.value as THREE.Color).copy(this.curRim);
     (u.uLightKeyColor.value as THREE.Color).copy(this.curKeyColor);
     u.uLightKeyStrength.value = this.curKeyStrength;
@@ -2263,9 +2412,15 @@ export class HaerinCustom3DEngine {
       (this.charMesh.material as THREE.Material).dispose();
       this.charMesh = null;
     }
-    this.charTex?.dispose();
+    const seen = new Set<THREE.Texture>();
+    for (const tex of this.viewTextures) {
+      if (tex && !seen.has(tex)) {
+        seen.add(tex);
+        tex.dispose();
+      }
+    }
+    this.viewTextures = new Array(8).fill(null);
     this.depthTex?.dispose();
-    this.charTex = null;
     this.depthTex = null;
     this.charUniforms = null;
     this.activeRig = null;
@@ -2284,12 +2439,15 @@ export class HaerinCustom3DEngine {
     window.removeEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.removeEventListener('dblclick', this.handleDoubleClick);
     this.disposeActiveMesh();
+    this.clearGlbModel();
+    this.bgTex?.dispose();
     this.sparkleTex.dispose();
+    this.petalTex.dispose();
     this.heartTex.dispose();
-    this.haloMat.map?.dispose();
-    this.haloMat.dispose();
-    this.starPoints.geometry.dispose();
-    this.starMat.dispose();
+    this.petalPoints.geometry.dispose();
+    this.petalMat.dispose();
+    this.fireflyPoints.geometry.dispose();
+    this.fireflyMat.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

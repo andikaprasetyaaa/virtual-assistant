@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Activity, Layers, Upload, Volume2, X } from 'lucide-react';
+import { Activity, Layers, Orbit, Upload, Volume2, X } from 'lucide-react';
 import { HAERIN_STYLES, type HaerinStyleId } from '../avatar/HaerinCustom3DEngine';
 import type { AvatarAnimation, AvatarEmotion, VoiceOption } from '../types/assistant';
 
@@ -14,6 +14,7 @@ interface SettingsModalProps {
   onSelectStyle: (id: HaerinStyleId) => void;
   onUploadGlb: (file: File) => void;
   onTestExpression: (emotion: AvatarEmotion, animation: AvatarAnimation) => void;
+  onSpin360?: () => void;
 }
 
 const TEST_EXPRESSIONS: Array<{
@@ -42,6 +43,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectStyle,
   onUploadGlb,
   onTestExpression,
+  onSpin360,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -68,7 +70,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
               <Layers className="h-3.5 w-3.5 text-white/70" strokeWidth={1.7} />
-              <span>Pilih Karakter Live2D Haerin</span>
+              <span>Karakter 360° Haerin Conservatory</span>
             </div>
             <button
               type="button"
@@ -76,12 +78,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="flex items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
             >
               <Upload className="h-3 w-3" />
-              Upload Portrait
+              Upload .GLB / Portrait
             </button>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".png,.jpg,.jpeg,.webp"
+              accept=".glb,.gltf,.png,.jpg,.jpeg,.webp"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -90,26 +92,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               }}
             />
           </div>
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {HAERIN_STYLES.map((style) => (
               <button
                 key={style.id}
                 type="button"
                 onClick={() => onSelectStyle(style.id)}
-                className={`group overflow-hidden rounded-2xl border text-left transition cursor-pointer ${
+                className={`group flex items-center gap-3 overflow-hidden rounded-2xl border p-2 text-left transition cursor-pointer ${
                   activeStyleId === style.id
                     ? 'border-white ring-1 ring-white/50 bg-white/10'
                     : 'border-white/10 bg-white/[0.03] hover:border-white/25'
                 }`}
               >
-                <div className="aspect-square w-full overflow-hidden bg-slate-900">
+                <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-slate-900">
                   <img
                     src={style.thumbUrl}
                     alt={style.name}
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
                 </div>
-                <div className="p-2">
+                <div className="min-w-0 flex-1">
                   <p className="text-xs font-semibold text-white">{style.name}</p>
                   <p className="mt-0.5 line-clamp-2 text-[10px] leading-tight text-slate-400">
                     {style.subtitle}
@@ -117,6 +119,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </button>
             ))}
+            {onSpin360 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSpin360();
+                  onClose();
+                }}
+                className="flex items-center justify-center gap-2 rounded-2xl border border-white/12 bg-white/[0.04] p-3 text-xs font-medium text-zinc-200 hover:border-white/30 hover:bg-white/10 transition cursor-pointer"
+              >
+                <Orbit className="h-4 w-4 text-white/80" />
+                <span>Preview Putar 360°</span>
+              </button>
+            )}
           </div>
         </div>
 

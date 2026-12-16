@@ -3,13 +3,16 @@ import {
   AudioLines,
   ChevronDown,
   ChevronUp,
+  CloudMoon,
   Eye,
   EyeOff,
   Focus,
-  Lamp,
   Loader2,
   MessageSquareText,
   Mic,
+  Moon,
+  Orbit,
+  RotateCcw,
   Sun,
   Sunset,
   VolumeX,
@@ -17,7 +20,6 @@ import {
 } from 'lucide-react';
 import {
   HaerinCustom3DEngine,
-  HAERIN_STYLES,
   STUDIO_LIGHT_MODES,
   type HaerinStyleId,
   type HaerinStyleMeta,
@@ -48,9 +50,10 @@ const CAMERA_OPTIONS: Array<{ id: CameraPreset; label: string }> = [
 ];
 
 const LIGHT_ICON: Record<StudioLightMode, React.ReactNode> = {
-  studio: <Lamp className="h-3.5 w-3.5 text-white/80" strokeWidth={1.7} />,
-  daylight: <Sun className="h-3.5 w-3.5 text-amber-200" strokeWidth={1.7} />,
-  sunset: <Sunset className="h-3.5 w-3.5 text-orange-300" strokeWidth={1.7} />,
+  morning: <Sun className="h-3.5 w-3.5 text-amber-200" strokeWidth={1.7} />,
+  golden: <Sunset className="h-3.5 w-3.5 text-orange-300" strokeWidth={1.7} />,
+  twilight: <CloudMoon className="h-3.5 w-3.5 text-violet-300" strokeWidth={1.7} />,
+  moonlit: <Moon className="h-3.5 w-3.5 text-sky-200" strokeWidth={1.7} />,
 };
 
 interface AvatarStageProps {
@@ -72,6 +75,7 @@ interface AvatarStageProps {
   onStyleInfo: (style: HaerinStyleMeta) => void;
   onSelectStyle: (id: HaerinStyleId) => void;
   onSelectCameraPreset: (preset: CameraPreset) => void;
+  onSelectLightMode: (mode: StudioLightMode) => void;
   onCycleLightMode: () => void;
   onToggleZenMode: () => void;
   onUploadGlb: (file: File) => void;
@@ -97,9 +101,10 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
   sampleLipSync,
   sceneRef,
   onStyleInfo,
-  onSelectStyle,
+  onSelectStyle: _onSelectStyle,
   onSelectCameraPreset,
-  onCycleLightMode,
+  onSelectLightMode,
+  onCycleLightMode: _onCycleLightMode,
   onToggleZenMode,
   onUploadGlb,
   onUnlockAudio,
@@ -114,7 +119,8 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
 
   const [loading, setLoading] = useState(true);
   const [topBarOpen, setTopBarOpen] = useState(true);
-  const [mobileStyleMenuOpen, setMobileStyleMenuOpen] = useState(false);
+  const [mobileLightMenuOpen, setMobileLightMenuOpen] = useState(false);
+  const [orbitDeg, setOrbitDeg] = useState(0);
 
   // Two-phase animated Reaction Toast (silky rise-in & float-out)
   const [interactionToast, setInteractionToast] = useState('');
@@ -196,6 +202,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
       {
         onStyleChanged: (style) => onStyleInfoRef.current(style),
         onLoadingChange: (isLoading) => setLoading(isLoading),
+        onOrbitAngleChange: (deg) => setOrbitDeg(deg),
         onInteractionToast: (msg) => {
           if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
           if (toastUnmountRef.current) window.clearTimeout(toastUnmountRef.current);
@@ -249,9 +256,10 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
 
   const moodMeta = EMOTION_META[isThinking ? 'thinking' : emotion];
   const hideTop = zenMode || !topBarOpen;
-  const activeStyleShort = (
-    HAERIN_STYLES.find((s) => s.id === activeStyleId)?.name ?? 'Haerin Star Knit'
-  ).replace(/^Haerin\s+/, '');
+  const activeLightLabel = (
+    STUDIO_LIGHT_MODES.find((m) => m.id === lightMode)?.label ?? 'Morning Sun'
+  ).replace(/\s+(Sun|Hour)$/, '');
+  const isRotatedFromFront = Math.abs(orbitDeg) > 10;
 
   const cycleCameraMobile = () => {
     const idx = CAMERA_OPTIONS.findIndex((c) => c.id === cameraPreset);
@@ -262,7 +270,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
     e.preventDefault();
     setDragOver(false);
     const file = e.dataTransfer.files?.[0];
-    if (file && /\.(png|jpe?g|webp)$/i.test(file.name)) {
+    if (file && /\.(glb|gltf|png|jpe?g|webp)$/i.test(file.name)) {
       onUploadGlb(file);
     }
   };
@@ -281,9 +289,9 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
       <div ref={mountRef} className="h-full w-full" />
 
       {dragOver && (
-        <div className="pointer-events-none absolute inset-4 z-30 flex items-center justify-center rounded-3xl border border-dashed border-white/40 bg-black/50 backdrop-blur-sm">
+        <div className="pointer-events-none absolute inset-4 z-30 flex items-center justify-center rounded-3xl border border-dashed border-white/50 bg-zinc-950/65 backdrop-blur-sm">
           <p className="px-4 text-center text-sm font-medium text-white">
-            Lepaskan gambar portrait (.png / .jpg / .webp) untuk Live2D custom
+            Lepaskan model 3D (.glb / .gltf) atau gambar portrait (.png / .jpg / .webp)
           </p>
         </div>
       )}
@@ -312,14 +320,14 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
         <button
           type="button"
           onClick={() => {
-            setMobileStyleMenuOpen(false);
+            setMobileLightMenuOpen(false);
             onToggleZenMode();
           }}
           title={zenMode ? 'Tampilkan kontrol (H)' : 'Sembunyikan semua UI (H)'}
           className={`flex h-8 items-center gap-1.5 rounded-full border backdrop-blur-xl transition-all duration-300 cursor-pointer focus:outline-none ${
             zenMode
-              ? 'w-8 justify-center border-white/15 bg-black/30 text-white/60 opacity-45 hover:opacity-100 hover:bg-black/65 hover:text-white'
-              : 'w-8 justify-center md:w-auto md:px-2.5 border-white/12 bg-black/50 text-[11px] font-medium text-white/75 hover:bg-black/75 hover:text-white'
+              ? 'w-8 justify-center border-white/18 bg-zinc-950/45 text-white/80 opacity-60 hover:opacity-100 hover:bg-zinc-950/80 hover:text-white'
+              : 'w-8 justify-center md:w-auto md:px-2.5 border-white/18 bg-zinc-950/72 text-[11px] font-medium text-white/90 hover:bg-zinc-950/88 hover:text-white shadow-lg'
           }`}
         >
           {zenMode ? (
@@ -341,12 +349,12 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             : 'translate-y-0 opacity-100 blur-0'
         }`}
       >
-        {/* Mobile (< md): Compact Style Dropdown Pill */}
+        {/* Mobile (< md): Compact Conservatory Lighting Dropdown Pill */}
         <div className={`relative md:hidden ${hideTop ? 'pointer-events-none' : 'pointer-events-auto'}`}>
           <button
             type="button"
-            onClick={() => setMobileStyleMenuOpen((v) => !v)}
-            className="flex h-8 items-center gap-1.5 rounded-full border border-white/12 bg-black/55 pl-2.5 pr-2.5 text-[11px] font-medium text-white/90 backdrop-blur-2xl shadow-lg cursor-pointer focus:outline-none"
+            onClick={() => setMobileLightMenuOpen((v) => !v)}
+            className="flex h-8 items-center gap-1.5 rounded-full border border-white/18 bg-zinc-950/72 pl-2.5 pr-2.5 text-[11px] font-medium text-white/95 backdrop-blur-2xl shadow-lg cursor-pointer focus:outline-none"
           >
             <span
               title={isConnected ? 'Terhubung' : 'Offline'}
@@ -354,41 +362,43 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
                 isConnected ? 'bg-emerald-400' : 'bg-zinc-500'
               }`}
             />
-            <span className="max-w-[92px] truncate">{activeStyleShort}</span>
+            {LIGHT_ICON[lightMode]}
+            <span className="max-w-[92px] truncate">{activeLightLabel}</span>
             <ChevronDown
-              className={`h-3 w-3 text-white/55 transition-transform ${
-                mobileStyleMenuOpen ? 'rotate-180' : ''
+              className={`h-3 w-3 text-white/65 transition-transform ${
+                mobileLightMenuOpen ? 'rotate-180' : ''
               }`}
               strokeWidth={1.8}
             />
           </button>
 
-          {mobileStyleMenuOpen && !hideTop && (
-            <div className="rin-anim-pill-pop absolute left-0 top-10 z-40 flex w-40 flex-col gap-0.5 rounded-2xl border border-white/12 bg-zinc-950/92 p-1.5 shadow-2xl backdrop-blur-2xl">
-              {HAERIN_STYLES.map((style) => (
+          {mobileLightMenuOpen && !hideTop && (
+            <div className="rin-anim-pill-pop absolute left-0 top-10 z-40 flex w-44 flex-col gap-0.5 rounded-2xl border border-white/16 bg-zinc-950/92 p-1.5 shadow-2xl backdrop-blur-2xl">
+              {STUDIO_LIGHT_MODES.map((mode) => (
                 <button
-                  key={style.id}
+                  key={mode.id}
                   type="button"
                   onClick={() => {
-                    onSelectStyle(style.id);
-                    setMobileStyleMenuOpen(false);
+                    onSelectLightMode(mode.id);
+                    setMobileLightMenuOpen(false);
                   }}
-                  className={`rounded-xl px-3 py-2 text-left text-xs font-medium transition cursor-pointer ${
-                    activeStyleId === style.id
+                  className={`flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium transition cursor-pointer ${
+                    lightMode === mode.id
                       ? 'bg-white text-zinc-950'
-                      : 'text-white/75 hover:bg-white/10 hover:text-white'
+                      : 'text-white/80 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  {style.name.replace(/^Haerin\s+/, '')}
+                  {LIGHT_ICON[mode.id]}
+                  <span>{mode.label}</span>
                 </button>
               ))}
             </div>
           )}
         </div>
 
-        {/* Desktop (md+): Inline Monochrome Style Switcher */}
+        {/* Desktop (md+): Inline 4-Mode Conservatory Lighting Switcher */}
         <div
-          className={`hidden md:flex items-center gap-0.5 rounded-full border border-white/12 bg-black/52 p-1 backdrop-blur-2xl shadow-lg ${
+          className={`hidden md:flex items-center gap-0.5 rounded-full border border-white/18 bg-zinc-950/72 p-1 backdrop-blur-2xl shadow-lg ${
             hideTop ? 'pointer-events-none' : 'pointer-events-auto'
           }`}
         >
@@ -398,23 +408,24 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
               isConnected ? 'bg-emerald-400' : 'bg-zinc-500'
             }`}
           />
-          {HAERIN_STYLES.map((style) => (
+          {STUDIO_LIGHT_MODES.map((mode) => (
             <button
-              key={style.id}
+              key={mode.id}
               type="button"
-              onClick={() => onSelectStyle(style.id)}
-              className={`rounded-full px-3 py-1 text-[11px] font-medium transition-all cursor-pointer focus:outline-none ${
-                activeStyleId === style.id
+              onClick={() => onSelectLightMode(mode.id)}
+              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-all cursor-pointer focus:outline-none ${
+                lightMode === mode.id
                   ? 'bg-white text-zinc-950 shadow-xs'
-                  : 'text-white/65 hover:bg-white/10 hover:text-white'
+                  : 'text-white/75 hover:bg-white/12 hover:text-white'
               }`}
             >
-              {style.name.replace(/^Haerin\s+/, '')}
+              {LIGHT_ICON[mode.id]}
+              <span>{mode.label.replace(/\s+(Sun|Hour)$/, '')}</span>
             </button>
           ))}
         </div>
 
-        {/* Right Compact Controls: Adaptive Icon-Only on Mobile, Full Labels on Desktop */}
+        {/* Right Compact Controls: 360° Orbit / Reset + Voice + Mood + Camera */}
         <div
           className={`flex flex-col items-end gap-1.5 ${
             hideTop ? 'pointer-events-none' : 'pointer-events-auto'
@@ -423,23 +434,40 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
           <div className="flex items-center justify-end gap-1 sm:gap-1.5">
             <button
               type="button"
-              onClick={onCycleLightMode}
-              title="Ganti pencahayaan studio"
-              className="flex h-8 w-8 lg:w-auto items-center justify-center lg:gap-1.5 rounded-full border border-white/12 bg-black/52 lg:px-3 text-[11px] font-medium text-white/85 backdrop-blur-2xl transition hover:bg-black/72 hover:text-white cursor-pointer focus:outline-none"
+              onClick={() => {
+                if (isRotatedFromFront) {
+                  sceneRef.current?.resetOrbitToFront();
+                } else {
+                  sceneRef.current?.playInteractivePose('spin', true);
+                }
+              }}
+              title={isRotatedFromFront ? `Kembali ke depan 0° (${orbitDeg}°)` : 'Putar Turntable 360°'}
+              className={`flex h-8 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-2xl transition cursor-pointer focus:outline-none shadow-lg ${
+                isRotatedFromFront
+                  ? 'border-white bg-white text-zinc-950 hover:bg-zinc-200'
+                  : 'border-white/18 bg-zinc-950/72 text-white/90 hover:bg-zinc-950/88 hover:text-white'
+              }`}
             >
-              {LIGHT_ICON[lightMode]}
-              <span className="hidden lg:inline">
-                {STUDIO_LIGHT_MODES.find((m) => m.id === lightMode)?.label ?? 'Studio'}
-              </span>
+              {isRotatedFromFront ? (
+                <>
+                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.7} />
+                  <span className="hidden sm:inline">Reset 0°</span>
+                </>
+              ) : (
+                <>
+                  <Orbit className="h-3.5 w-3.5" strokeWidth={1.7} />
+                  <span className="hidden lg:inline">360°</span>
+                </>
+              )}
             </button>
 
             <button
               type="button"
               onClick={onTestVoice}
               title="Putar sampel suara Haerin"
-              className="flex h-8 w-8 sm:w-auto items-center justify-center sm:gap-1.5 rounded-full border border-white/12 bg-black/52 sm:px-3 text-[11px] font-medium text-white/85 backdrop-blur-2xl transition hover:bg-black/72 hover:text-white cursor-pointer focus:outline-none"
+              className="flex h-8 w-8 sm:w-auto items-center justify-center sm:gap-1.5 rounded-full border border-white/18 bg-zinc-950/72 sm:px-3 text-[11px] font-medium text-white/90 backdrop-blur-2xl transition hover:bg-zinc-950/88 hover:text-white shadow-lg cursor-pointer focus:outline-none"
             >
-              <AudioLines className="h-3.5 w-3.5 text-white/80" strokeWidth={1.7} />
+              <AudioLines className="h-3.5 w-3.5 text-white/85" strokeWidth={1.7} />
               <span className="hidden sm:inline">Suara</span>
             </button>
 
@@ -447,7 +475,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
               type="button"
               onClick={onCycleEmotion}
               title="Ekspresi wajah"
-              className="hidden sm:flex h-8 items-center gap-2 rounded-full border border-white/12 bg-black/52 px-3 text-[11px] font-medium text-white/90 backdrop-blur-2xl transition hover:bg-black/72 cursor-pointer focus:outline-none"
+              className="hidden sm:flex h-8 items-center gap-2 rounded-full border border-white/18 bg-zinc-950/72 px-3 text-[11px] font-medium text-white/95 backdrop-blur-2xl transition hover:bg-zinc-950/88 shadow-lg cursor-pointer focus:outline-none"
             >
               <span className={`h-1.5 w-1.5 rounded-full ${moodMeta.dot}`} />
               <span>{moodMeta.label}</span>
@@ -465,14 +493,14 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
               type="button"
               onClick={cycleCameraMobile}
               title={`Kamera: ${CAMERA_OPTIONS.find((c) => c.id === cameraPreset)?.label ?? 'Portrait'}`}
-              className="flex lg:hidden h-8 w-8 items-center justify-center rounded-full border border-white/12 bg-black/52 text-white/80 backdrop-blur-2xl transition hover:bg-black/72 hover:text-white cursor-pointer focus:outline-none"
+              className="flex lg:hidden h-8 w-8 items-center justify-center rounded-full border border-white/18 bg-zinc-950/72 text-white/90 backdrop-blur-2xl transition hover:bg-zinc-950/88 hover:text-white shadow-lg cursor-pointer focus:outline-none"
             >
               <Focus className="h-3.5 w-3.5" strokeWidth={1.7} />
             </button>
 
             {/* Desktop (lg+): 3-Way Camera Segmented Control */}
-            <div className="hidden lg:flex h-8 items-center gap-0.5 rounded-full border border-white/12 bg-black/52 p-0.5 backdrop-blur-2xl">
-              <Focus className="ml-2 mr-0.5 h-3.5 w-3.5 text-white/45" strokeWidth={1.65} />
+            <div className="hidden lg:flex h-8 items-center gap-0.5 rounded-full border border-white/18 bg-zinc-950/72 p-0.5 backdrop-blur-2xl shadow-lg">
+              <Focus className="ml-2 mr-0.5 h-3.5 w-3.5 text-white/55" strokeWidth={1.65} />
               {CAMERA_OPTIONS.map((cam) => (
                 <button
                   key={cam.id}
@@ -481,7 +509,7 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
                   className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer focus:outline-none ${
                     cameraPreset === cam.id
                       ? 'bg-white text-zinc-950'
-                      : 'text-white/60 hover:text-white'
+                      : 'text-white/70 hover:text-white'
                   }`}
                 >
                   {cam.label}
@@ -492,11 +520,11 @@ export const AvatarStage: React.FC<AvatarStageProps> = ({
             <button
               type="button"
               onClick={() => {
-                setMobileStyleMenuOpen(false);
+                setMobileLightMenuOpen(false);
                 setTopBarOpen(false);
               }}
               title="Sembunyikan bar atas"
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/12 bg-black/52 text-white/60 backdrop-blur-2xl transition hover:bg-black/72 hover:text-white cursor-pointer focus:outline-none"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/18 bg-zinc-950/72 text-white/75 backdrop-blur-2xl transition hover:bg-zinc-950/88 hover:text-white shadow-lg cursor-pointer focus:outline-none"
             >
               <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.7} />
             </button>
