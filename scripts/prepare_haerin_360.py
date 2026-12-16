@@ -1,26 +1,49 @@
-"""48-Frame 360° Live2D & Conservatory Asset Pipeline for Haerin Interactive Virtual Assistant.
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["numpy", "opencv-python-headless", "pillow", "torch"]
+# ///
+"""Haerin 360° turntable asset pipeline: 16 keyframes -> smooth, ghost-free symmetric-morph turntable.
 
-Processes the 16-keyframe Haerin turnaround (8 master + 8 exact 22.5° midpoints) and
-Floral Conservatory background into crisp, zero-outline, aligned WebP texture atlases:
-  - Exterior flood-fill backdrop removal + interior arm/waist gap cutout
-  - Protects off-white ribbed collar, sleeve cuffs, silver star & buckles from holes
-  - Physical luminosity-matched sub-pixel matting + RGB Voronoi edge bleeding
-  - Consistent head-crown & horizontal spine normalization across all 16 keyframes
-  - Bidirectional DIS optical-flow synthesis (fixed-point backward pull on premultiplied RGBA)
-    to generate 32 intermediate frames (+7.5°, +15.0° per 22.5° pair -> 48 frames total)
-  - Packs 48 cells (512x768) into 3 lightweight 4x4 WebP atlases (2048x3072, exact=True)
-    plus full-res crisp view_000.webp (768x1152) for Live2D front-facing facial acting
+The 16 source views (every 22.5°) were generated independently, so they are not geometrically
+consistent: arm pose, hair fall and posture differ from view to view. Cross-fading them shows double
+arms, and local optical flow tears apart in the flat black outfit. This pipeline instead:
+
+  1. extracts each view from its studio backdrop and normalizes crown height / spine center,
+  2. removes the left-right jitter between views by pulling head, torso and legs onto a smooth
+     two-harmonic turntable trajectory (sub-10 px per-row shifts),
+  3. solves, for every neighbouring pair, a smooth *symmetric registration*: one displacement field u
+     defined halfway between the two views that pulls both onto a common shape (silhouette, skin/arms,
+     white trims, luminance) with edge-aware, fold-free regularization, so a limb slides as one piece
+     instead of fading out in one place and in at another,
+  4. measures where the two registered views still disagree (e.g. a hand posed differently),
+  5. stores the 16 fields + mismatch masks in a small 8-bit atlas. The browser renders any angle by
+     warping both neighbours toward that angle and dissolving only around the midpoint: softly where
+     the views agree, quickly where they do not, so no double limbs or logos are ever held on screen.
+
+Outputs in frontend/public/live2d/haerin_360/:
+  view_000.webp    768x1152 front view (Live2D face rig; keyframe 0 of the morph)
+  atlas_kf.webp    16 aligned keyframes, 4x4 cells of 640x960
+  morph_field.png  16 midpoint fields, 4x4 cells of 160x240 (R = dx, G = dy, 128 = no motion; B = mismatch)
+  depth_000.png, thumb.jpg, rig.json
+
+Run from the repo root (uv installs the dependencies listed above):
+  uv run scripts/prepare_haerin_360.py
+QA contact sheets and a frame-to-frame smoothness report are written to <tmp>/haerin_morph_qa.
 """
 
 from __future__ import annotations
 
 import json
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
-from PIL import Image, ImageFilter
+import torch
+import torch.nn.functional as F
+from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION_DIR = Path("/Users/dika/.gemini/antigravity/brain/af7062dd-d382-4df8-9089-2181b749654e")
@@ -28,22 +51,36 @@ UPLOAD_DIR = SESSION_DIR / ".user_uploaded"
 
 OUT_DIR = ROOT / "frontend" / "public" / "live2d" / "haerin_360"
 BG_DIR = ROOT / "frontend" / "public" / "live2d" / "bg"
-QA_DIR = Path("/tmp/haerin48_qa")
+QA_DIR = Path(tempfile.gettempdir()) / "haerin_morph_qa"
 
 TARGET_W = 768
 TARGET_H = 1152
 HEAD_TOP_ANCHOR = 64  # Normalized crown Y pixel inside 768x1152 frame
 
-CELL_W = 512
-CELL_H = 768
+KF_COUNT = 16
+CELL_W = 640
+CELL_H = 960
 ATLAS_COLS = 4
 ATLAS_ROWS = 4
-FRAMES_PER_ATLAS = ATLAS_COLS * ATLAS_ROWS
-ASSET_VER = "h48"
+
+FIELD_DIV = 4  # morph field resolution = cell / 4 -> 160x240 per pair
+FIELD_W = CELL_W // FIELD_DIV
+FIELD_H = CELL_H // FIELD_DIV
+FIELD_RANGE_X_PX = 128.0  # +-px (in 640-wide cell pixels) representable by the 8-bit field
+FIELD_RANGE_Y_PX = 32.0
+# Per-pixel cross-dissolve around each pair's midpoint (t = 0.5), as half-widths in t. Where both warped
+# views agree the dissolve is soft (warp-only outside t = 0.35..0.65); where they still disagree (a hand
+# that sits differently in the two generations, a logo) it switches within t = 0.475..0.525 instead of
+# showing a double image. The per-pair mismatch mask is stored in the field atlas' blue channel.
+DISSOLVE_SOFT_HW = 0.15
+DISSOLVE_SHARP_HW = 0.025
+MISMATCH_LO = 0.10
+MISMATCH_HI = 0.30
+ASSET_VER = "hsym1"
 
 # 16 real keyframes spaced every 22.5°: (angle_deg, source_path, flip_horizontal)
-# 67.5° mirrors spotless 292.5° v2 and 112.5° mirrors spotless 247.5° (symmetric outfit/bangs;
-# the raw 67.5°/112.5° generations stopped slightly short / split head-torso angle before 429 quota).
+# 67.5° mirrors 292.5° and 112.5° mirrors 247.5° (symmetric outfit/bangs; the raw 67.5°/112.5°
+# generations stopped short of the target angle).
 KEYFRAMES_SRC: list[tuple[float, Path, bool]] = [
     (0.0, SESSION_DIR / "front_0deg_portrait_1797394795423.jpg", False),
     (22.5, SESSION_DIR / "view_022_deg_jpg_1797399585840.jpg", False),
@@ -430,273 +467,305 @@ def _build_depth_map(rgba: np.ndarray, rig: dict[str, Any]) -> np.ndarray:
     return (np.clip(depth, 0.0, 1.0) * 255.0).astype(np.uint8)
 
 
-def _save_landmark_qa(rgba_000: np.ndarray, rig: dict[str, Any], bg_rgb: np.ndarray, out_path: Path) -> None:
-    H, W = rgba_000.shape[:2]
-    # Show side-by-side: over floral conservatory crop AND over dark midnight backdrop
-    bg_crop = cv2.resize(bg_rgb, (int(W * 1.4), H), interpolation=cv2.INTER_AREA)
-    cx0 = (bg_crop.shape[1] - W) // 2
-    floral_panel = bg_crop[:, cx0 : cx0 + W].astype(np.float32)
-    dark_panel = np.full((H, W, 3), [18, 22, 38], dtype=np.float32)
+# ---------------------------------------------------------------------------------------------
+# 2) Turntable jitter removal
+# ---------------------------------------------------------------------------------------------
 
-    a = rgba_000[..., 3:4].astype(np.float32) / 255.0
-    rgb = rgba_000[..., :3].astype(np.float32)
-
-    comp_floral = np.clip(rgb * a + floral_panel * (1.0 - a), 0, 255).astype(np.uint8)
-    comp_dark = np.clip(rgb * a + dark_panel * (1.0 - a), 0, 255).astype(np.uint8)
-
-    bgr_dark = cv2.cvtColor(comp_dark, cv2.COLOR_RGB2BGR)
-    for ek in ("eyeL", "eyeR"):
-        e = rig[ek]
-        cv2.ellipse(
-            bgr_dark,
-            (int(e["u"] * W), int(e["v"] * H)),
-            (int(e["rx"] * W), int(e["ry"] * H)),
-            0, 0, 360, (0, 255, 120), 2,
-        )
-        cv2.circle(bgr_dark, (int(e["u"] * W), int(e["v"] * H)), 3, (0, 255, 255), -1)
-
-    m = rig["mouth"]
-    cv2.ellipse(
-        bgr_dark,
-        (int(m["u"] * W), int(m["v"] * H)),
-        (int(m["rx"] * W), int(m["ry"] * H)),
-        0, 0, 360, (80, 170, 255), 2,
-    )
-    cv2.line(bgr_dark, (int((rig["faceCx"] - 0.12) * W), int(rig["chinV"] * H)), (int((rig["faceCx"] + 0.12) * W), int(rig["chinV"] * H)), (255, 110, 255), 2)
-    cv2.line(bgr_dark, (int((rig["faceCx"] - 0.15) * W), int(rig["neckV"] * H)), (int((rig["faceCx"] + 0.15) * W), int(rig["neckV"] * H)), (255, 210, 80), 2)
-    cv2.line(bgr_dark, (int((rig["faceCx"] - 0.18) * W), int(rig["shoulderV"] * H)), (int((rig["faceCx"] + 0.18) * W), int(rig["shoulderV"] * H)), (120, 220, 255), 2)
-
-    bgr_floral = cv2.cvtColor(comp_floral, cv2.COLOR_RGB2BGR)
-    out = np.hstack([bgr_floral, bgr_dark])
-    cv2.imwrite(str(out_path), out)
+ALIGN_BANDS = (("head", 0.05, 0.17), ("torso", 0.30, 0.62), ("legs", 0.80, 1.00))
 
 
-def _save_turntable_strip(views: list[tuple[int, np.ndarray]], bg_mode: str, bg_rgb: np.ndarray, out_path: Path) -> None:
-    cell_w, cell_h = 384, 576
-    cols, rows = 4, 2
-    grid = np.zeros((rows * cell_h, cols * cell_w, 3), dtype=np.uint8)
+def _align_turntable(frames: list[tuple[float, np.ndarray]]) -> list[tuple[float, np.ndarray]]:
+    """Shifts rows so head, torso and legs follow a smooth two-harmonic path around the circle.
 
-    if bg_mode == "floral":
-        bg_tile = cv2.resize(bg_rgb, (cell_w * 2, cell_h), interpolation=cv2.INTER_AREA)[:, cell_w // 2 : cell_w // 2 + cell_w]
-    else:
-        bg_tile = np.full((cell_h, cell_w, 3), [16, 20, 36], dtype=np.uint8)
-
-    for idx, (deg, rgba) in enumerate(views):
-        r, c = divmod(idx, cols)
-        small = np.array(Image.fromarray(rgba, mode="RGBA").resize((cell_w, cell_h), Image.Resampling.LANCZOS), dtype=np.float32)
-        a = small[..., 3:4] / 255.0
-        comp = np.clip(small[..., :3] * a + bg_tile.astype(np.float32) * (1.0 - a), 0, 255).astype(np.uint8)
-        bgr = cv2.cvtColor(comp, cv2.COLOR_RGB2BGR)
-        cv2.putText(bgr, f"{deg} deg", (14, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255), 2, cv2.LINE_AA)
-        grid[r * cell_h : (r + 1) * cell_h, c * cell_w : (c + 1) * cell_w] = bgr
-
-    cv2.imwrite(str(out_path), grid)
-
-
-def _to_flow_gray(rgba: np.ndarray) -> np.ndarray:
-    """Composites RGBA over studio #E8E9EE gray so black hair & skin keep maximum edge contrast for optical flow."""
-    a = rgba[..., 3:4].astype(np.float32) / 255.0
-    bg = np.array([232.0, 233.0, 238.0], dtype=np.float32)
-    comp = np.clip(rgba[..., :3].astype(np.float32) * a + bg * (1.0 - a), 0, 255).astype(np.uint8)
-    return cv2.cvtColor(comp, cv2.COLOR_RGB2GRAY)
-
-
-def _to_premult(rgba: np.ndarray) -> np.ndarray:
-    a = rgba[..., 3:4].astype(np.float32) / 255.0
-    return np.concatenate([rgba[..., :3].astype(np.float32) * a, a], axis=2)
-
-
-def _warp_fixed_point(
-    pm_src: np.ndarray,
-    flow_fwd: np.ndarray,
-    t: float,
-    grid_x: np.ndarray,
-    grid_y: np.ndarray,
-) -> np.ndarray:
-    """1-step fixed-point backward-pull warp along flow_fwd (maps src -> dst) at fraction t in [0, 1]."""
-    guess_x = np.clip(grid_x - t * flow_fwd[..., 0], 0.0, flow_fwd.shape[1] - 1.0).astype(np.float32)
-    guess_y = np.clip(grid_y - t * flow_fwd[..., 1], 0.0, flow_fwd.shape[0] - 1.0).astype(np.float32)
-    f_ref = cv2.remap(flow_fwd, guess_x, guess_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    map_x = (grid_x - t * f_ref[..., 0]).astype(np.float32)
-    map_y = (grid_y - t * f_ref[..., 1]).astype(np.float32)
-    return cv2.remap(
-        pm_src,
-        map_x,
-        map_y,
-        cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=(0.0, 0.0, 0.0, 0.0),
-    )
-
-
-def _silhouette_bounds(alpha: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Extracts smoothly-filtered horizontal outer silhouette [left(y), right(y)] per row."""
-    H, W = alpha.shape
-    left = np.zeros(H, dtype=np.float32)
-    right = np.full(H, W - 1.0, dtype=np.float32)
-    valid = np.zeros(H, dtype=bool)
-    for y in range(H):
-        xs = np.where(alpha[y] > 120)[0]
-        if len(xs) >= 8:
-            left[y] = float(xs[0])
-            right[y] = float(xs[-1])
-            valid[y] = True
-    if np.any(valid):
-        idx = np.arange(H)
-        left = np.interp(idx, idx[valid], left[valid]).astype(np.float32)
-        right = np.interp(idx, idx[valid], right[valid]).astype(np.float32)
-    left = cv2.GaussianBlur(left.reshape(-1, 1), (1, 61), 16.0).ravel()
-    right = cv2.GaussianBlur(right.reshape(-1, 1), (1, 61), 16.0).ravel()
-    return left, right
-
-
-def _warp_silhouette_row(
-    pm: np.ndarray,
-    src_l: np.ndarray,
-    src_r: np.ndarray,
-    dst_l: np.ndarray,
-    dst_r: np.ndarray,
-    grid_y: np.ndarray,
-    grid_x: np.ndarray,
-) -> np.ndarray:
-    """Smoothly warps premultiplied RGBA horizontally per row from [src_l, src_r] into [dst_l, dst_r]."""
-    sl = src_l[:, None]
-    sr = src_r[:, None]
-    dl = dst_l[:, None]
-    dr = dst_r[:, None]
-    dw = np.maximum(dr - dl, 8.0)
-    sw = np.maximum(sr - sl, 8.0)
-    u = np.clip((grid_x - dl) / dw, 0.0, 1.0)
-    mx = np.where(
-        grid_x < dl,
-        grid_x - (dl - sl),
-        np.where(grid_x > dr, grid_x - (dr - sr), sl + u * sw),
-    ).astype(np.float32)
-    return cv2.remap(
-        pm,
-        mx,
-        grid_y,
-        cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=(0.0, 0.0, 0.0, 0.0),
-    )
-
-
-def _pm_to_flow_gray(pm: np.ndarray) -> np.ndarray:
-    a = np.clip(pm[..., 3:4], 0.0, 1.0)
-    rgb = np.where(a > 1e-3, pm[..., :3] / np.maximum(a, 1e-3), 0.0)
-    comp = np.clip(rgb * a + np.array([232.0, 233.0, 238.0], dtype=np.float32) * (1.0 - a), 0, 255).astype(np.uint8)
-    return cv2.cvtColor(comp, cv2.COLOR_RGB2GRAY)
-
-
-def _smooth_turntable_flow(
-    dis: cv2.DISOpticalFlow,
-    g0: np.ndarray,
-    g1: np.ndarray,
-    max_x: float = 34.0,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Computes horizontal-biased, FB-consistency-damped smooth turntable optical flow between silhouette-aligned views."""
-    H, W = g0.shape
-    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-
-    f01 = dis.calc(g0, g1, None)
-    f10 = dis.calc(g1, g0, None)
-
-    # Turntable yaw rotates around vertical axis -> damp vertical noise strongly
-    f01[..., 1] *= 0.22
-    f10[..., 1] *= 0.22
-    f01 = cv2.GaussianBlur(f01, (25, 25), 7.5)
-    f10 = cv2.GaussianBlur(f10, (25, 25), 7.5)
-    f01[..., 0] = np.clip(f01[..., 0], -max_x, max_x)
-    f10[..., 0] = np.clip(f10[..., 0], -max_x, max_x)
-    f01[..., 1] = np.clip(f01[..., 1], -6.0, 6.0)
-    f10[..., 1] = np.clip(f10[..., 1], -6.0, 6.0)
-
-    # Forward-backward consistency confidence suppresses occlusion-edge ripping cleanly
-    gx0 = np.clip(xx + f01[..., 0], 0.0, W - 1.0).astype(np.float32)
-    gy0 = np.clip(yy + f01[..., 1], 0.0, H - 1.0).astype(np.float32)
-    f10_w = cv2.remap(f10, gx0, gy0, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    err0 = np.hypot(f01[..., 0] + f10_w[..., 0], f01[..., 1] + f10_w[..., 1])
-    conf0 = cv2.GaussianBlur(np.exp(-((err0 / 10.0) ** 2)).astype(np.float32), (17, 17), 5.0)
-
-    gx1 = np.clip(xx + f10[..., 0], 0.0, W - 1.0).astype(np.float32)
-    gy1 = np.clip(yy + f10[..., 1], 0.0, H - 1.0).astype(np.float32)
-    f01_w = cv2.remap(f01, gx1, gy1, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    err1 = np.hypot(f10[..., 0] + f01_w[..., 0], f10[..., 1] + f01_w[..., 1])
-    conf1 = cv2.GaussianBlur(np.exp(-((err1 / 10.0) ** 2)).astype(np.float32), (17, 17), 5.0)
-
-    return f01 * conf0[..., None], f10 * conf1[..., None]
-
-
-def _synthesize_48_frames(keyframes: list[tuple[float, np.ndarray]]) -> list[tuple[float, np.ndarray]]:
-    """Interpolates 16 keyframes (22.5° step) into 48 crisp, zero-ghost frames (7.5° step) at 512x768.
-
-    Each intermediate frame uses silhouette-anchored horizontal warping + FB-damped DIS residual flow
-    on its dominant neighbor (100% crisp texture at +7.5° from A, and -7.5° from B) -> ZERO double-arm
-    ghosting, ZERO polygon tearing, and silky geometric progression across every 360° sector including profiles!
+    Each band's alpha-weighted center is measured in every view and fitted with a Fourier series
+    (mean + 2 harmonics). The residual is the generator's per-view jitter; it is removed with a
+    per-row horizontal shift interpolated between the band centers.
     """
-    cells: list[np.ndarray] = []
-    for _, rgba in keyframes:
-        small = np.array(
-            Image.fromarray(rgba, mode="RGBA").resize((CELL_W, CELL_H), Image.Resampling.LANCZOS),
-            dtype=np.uint8,
+    n = len(frames)
+    th = np.deg2rad(np.array([deg for deg, _ in frames]))
+    cols = [np.ones(n)]
+    for k in (1, 2):
+        cols += [np.cos(k * th), np.sin(k * th)]
+    basis = np.stack(cols, axis=1)
+
+    H, W = frames[0][1].shape[:2]
+    xs = np.arange(W, dtype=np.float64)[None, :]
+    residuals = np.zeros((n, len(ALIGN_BANDS)), dtype=np.float64)
+    for b, (_, y0, y1) in enumerate(ALIGN_BANDS):
+        centers = []
+        for _, rgba in frames:
+            a = rgba[int(y0 * H) : int(y1 * H), :, 3].astype(np.float64)
+            centers.append(float((a * xs).sum() / max(a.sum(), 1.0)))
+        centers_arr = np.array(centers)
+        coef, *_ = np.linalg.lstsq(basis, centers_arr, rcond=None)
+        residuals[:, b] = centers_arr - basis @ coef
+
+    band_y = np.array([0.5 * (y0 + y1) * H for _, y0, y1 in ALIGN_BANDS])
+    rows = np.arange(H, dtype=np.float64)
+    grid_x = np.tile(np.arange(W, dtype=np.float32), (H, 1))
+    grid_y = np.tile(np.arange(H, dtype=np.float32)[:, None], (1, W))
+    aligned: list[tuple[float, np.ndarray]] = []
+    for i, (deg, rgba) in enumerate(frames):
+        shift_rows = np.interp(rows, band_y, residuals[i]).astype(np.float32)
+        map_x = grid_x + shift_rows[:, None]
+        out = cv2.remap(rgba, map_x, grid_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+        aligned.append((deg, out))
+        print(
+            f"  align [{deg:05.1f}] head {residuals[i, 0]:+5.1f}px  torso {residuals[i, 1]:+5.1f}px  legs {residuals[i, 2]:+5.1f}px"
         )
-        cells.append(_bleed_rgb_edges(small))
+    return aligned
 
-    premults = [_to_premult(c) for c in cells]
-    silhouettes = [_silhouette_bounds(c[..., 3]) for c in cells]
 
-    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-    dis.setUseSpatialPropagation(True)
-    dis.setFinestScale(2)
-    dis.setPatchSize(12)
-    dis.setPatchStride(4)
+# ---------------------------------------------------------------------------------------------
+# 3) Symmetric, fold-free multi-channel registration between neighbouring keyframes
+# ---------------------------------------------------------------------------------------------
 
-    yy, xx = np.mgrid[0:CELL_H, 0:CELL_W].astype(np.float32)
-    n_kf = len(keyframes)
-    frames_48: list[tuple[float, np.ndarray]] = []
+DEVICE = torch.device("mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu")
 
-    for i in range(n_kf):
-        j = (i + 1) % n_kf
-        deg0 = keyframes[i][0]
-        deg1 = keyframes[j][0]
-        frames_48.append((deg0, cells[i]))
+REG_LEVELS = (32, 16, 8, 4, 2)
+REG_ITERS = (250, 250, 250, 200, 150)
+REG_LAMBDA = (0.10, 0.10, 0.085, 0.07, 0.055)
+# channel weights: alpha, skin, white trims, gray, wide alpha, wide skin
+REG_WEIGHTS = (3.0, 15.0, 2.0, 1.5, 2.0, 12.0)
+REG_WIDE_SIGMA = 3.0
+REG_EDGE_DISCOUNT = 0.45
+REG_JACOBIAN_MIN = 0.2
+REG_CAP_PX = 64.0
+REG_SKIN_RIGID = 4.0
+REG_VSMOOTH = 10.0  # vertical smoothness relative to horizontal (rows must not shear apart)
+REG_VSMOOTH_EDGE = 4.0
 
-        l0, r0 = silhouettes[i]
-        l1, r1 = silhouettes[j]
-        # Peak silhouette shift diagnoses steep profile occlusion transitions (e.g. 67.5° <-> 90° <-> 112.5°)
-        sil_shift = float(max(np.percentile(np.abs(l1 - l0), 95), np.percentile(np.abs(r1 - r0), 95)))
 
-        # Build two razor-sharp intermediate frames at +7.5° (t=1/3, dominant A) & +15.0° (t=2/3, dominant B)
-        for t, offset, use_a in ((1.0 / 3.0, 7.5, True), (2.0 / 3.0, 15.0, False)):
-            lt = l0 * (1.0 - t) + l1 * t
-            rt = r0 * (1.0 - t) + r1 * t
-            s0 = _warp_silhouette_row(premults[i], l0, r0, lt, rt, yy, xx)
-            s1 = _warp_silhouette_row(premults[j], l1, r1, lt, rt, yy, xx)
+def _reg_features(rgba01: np.ndarray) -> np.ndarray:
+    """Feature stack that drives the registration: silhouette, skin (arms/face/legs), white trims, gray."""
+    a = rgba01[..., 3]
+    r, g, b = rgba01[..., 0], rgba01[..., 1], rgba01[..., 2]
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    skin = a * np.clip((r - b - 0.06) / 0.18, 0, 1) * np.clip((lum - 0.40) / 0.25, 0, 1)
+    chroma = np.max(rgba01[..., :3], axis=2) - np.min(rgba01[..., :3], axis=2)
+    white = a * np.clip((lum - 0.70) / 0.15, 0, 1) * np.clip((0.12 - chroma) / 0.06, 0, 1)
+    gray = lum * a + 0.45 * (1 - a)
+    return np.stack([a, skin, white, gray], axis=0).astype(np.float32)
 
-            # Milder residual flow on steep profile jumps avoids any edge wobble while preserving smooth turn
-            res_gain = 0.55 if sil_shift > 30.0 else 0.85
-            g0 = _pm_to_flow_gray(s0)
-            g1 = _pm_to_flow_gray(s1)
-            f01, f10 = _smooth_turntable_flow(dis, g0, g1, max_x=28.0)
 
-            if use_a:
-                pm = _warp_fixed_point(s0, f01 * res_gain, t, xx, yy)
-            else:
-                pm = _warp_fixed_point(s1, f10 * res_gain, 1.0 - t, xx, yy)
+def _t(x: np.ndarray) -> torch.Tensor:
+    return torch.from_numpy(np.ascontiguousarray(x))[None].float().to(DEVICE)
 
-            a = np.clip(pm[..., 3], 0.0, 1.0)
-            rgb = np.where(a[..., None] > 1e-3, pm[..., :3] / np.maximum(pm[..., 3:4], 1e-3), 0.0)
-            rgba_i = np.concatenate(
-                [np.clip(rgb, 0, 255), np.clip(a * 255.0, 0, 255)[..., None]],
-                axis=2,
-            ).astype(np.uint8)
-            rgba_i = _bleed_rgb_edges(rgba_i)
-            frames_48.append(((deg0 + offset) % 360.0, rgba_i))
 
-        print(f"  sil+flow [{deg0:05.1f} -> {deg1:05.1f}] sil_p95={sil_shift:.1f}px")
+def _sample(img: torch.Tensor, pos_px: torch.Tensor) -> torch.Tensor:
+    H, W = img.shape[-2:]
+    gx = pos_px[..., 0] / (W - 1) * 2 - 1
+    gy = pos_px[..., 1] / (H - 1) * 2 - 1
+    return F.grid_sample(img, torch.stack([gx, gy], dim=-1), mode="bilinear", padding_mode="border", align_corners=True)
 
-    return frames_48
+
+def _grid(H: int, W: int) -> torch.Tensor:
+    ys, xs = torch.meshgrid(
+        torch.arange(H, device=DEVICE, dtype=torch.float32),
+        torch.arange(W, device=DEVICE, dtype=torch.float32),
+        indexing="ij",
+    )
+    return torch.stack([xs, ys], dim=-1)[None]
+
+
+def _charb(x: torch.Tensor, eps: float) -> torch.Tensor:
+    return torch.sqrt(x * x + eps * eps)
+
+
+def _gblur(x: torch.Tensor, sigma: float) -> torch.Tensor:
+    if sigma <= 0.3:
+        return x
+    k = int(sigma * 3) * 2 + 1
+    ax = torch.arange(k, device=DEVICE, dtype=torch.float32) - k // 2
+    g = torch.exp(-ax * ax / (2 * sigma * sigma))
+    g = g / g.sum()
+    C = x.shape[1]
+    x = F.conv2d(F.pad(x, (k // 2, k // 2, 0, 0), mode="replicate"), g.view(1, 1, 1, k).repeat(C, 1, 1, 1), groups=C)
+    x = F.conv2d(F.pad(x, (0, 0, k // 2, k // 2), mode="replicate"), g.view(1, 1, k, 1).repeat(C, 1, 1, 1), groups=C)
+    return x
+
+
+def _register_pair(fa: torch.Tensor, fb: torch.Tensor) -> torch.Tensor:
+    """Midpoint displacement field u (1, 2, FIELD_H, FIELD_W) in cell pixels.
+
+    Minimizes  sum_c w_c * rho(A_c(x - u/2) - B_c(x + u/2))  +  edge-aware anisotropic TV(u)
+    with a fold-over guard (both half-maps keep a Jacobian >= REG_JACOBIAN_MIN), extra rigidity
+    inside skin so an arm or hand moves as one piece, and soft caps on vertical / huge motion.
+    Solved coarse-to-fine with Adam.
+    """
+    H, W = fa.shape[-2:]
+    u: torch.Tensor | None = None
+    wts = torch.tensor(REG_WEIGHTS, device=DEVICE).view(1, 6, 1, 1)
+    jlim = 2.0 * (1.0 - REG_JACOBIAN_MIN)
+    for li, s in enumerate(REG_LEVELS):
+        h, w = H // s, W // s
+        A0 = F.interpolate(fa, size=(h, w), mode="area")
+        B0 = F.interpolate(fb, size=(h, w), mode="area")
+        A = torch.cat([_gblur(A0, 1.0), _gblur(A0[:, :2], REG_WIDE_SIGMA)], dim=1)
+        B = torch.cat([_gblur(B0, 1.0), _gblur(B0[:, :2], REG_WIDE_SIGMA)], dim=1)
+        gh, gw = (h, w) if s >= FIELD_DIV else (FIELD_H, FIELD_W)
+        p = torch.zeros(1, 2, gh, gw, device=DEVICE) if u is None else F.interpolate(u, size=(gh, gw), mode="bilinear", align_corners=False)
+        p = p.clone().requires_grad_(True)
+        opt = torch.optim.Adam([p], lr=0.35 * s)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, REG_ITERS[li], eta_min=0.05 * s)
+        grid = _grid(h, w)
+        cell_px = W / gw
+        edges = F.interpolate(torch.maximum(A0, B0)[:, :3], size=(gh, gw), mode="area")
+        wx = torch.exp(-(edges[..., :, 1:] - edges[..., :, :-1]).abs().amax(dim=1, keepdim=True) / 0.10)
+        wy = torch.exp(-(edges[..., 1:, :] - edges[..., :-1, :]).abs().amax(dim=1, keepdim=True) / 0.10)
+        for _ in range(REG_ITERS[li]):
+            opt.zero_grad()
+            d = (F.interpolate(p, size=(h, w), mode="bilinear", align_corners=False) / s).permute(0, 2, 3, 1)
+            wa = _sample(A, grid - 0.5 * d)
+            wb = _sample(B, grid + 0.5 * d)
+            data = (wts * _charb(wa - wb, 1e-2)).mean()
+            dx = (p[..., :, 1:] - p[..., :, :-1]) / cell_px
+            dy = (p[..., 1:, :] - p[..., :-1, :]) / cell_px
+            with torch.no_grad():
+                limb = F.max_pool2d(F.interpolate(torch.maximum(wa[:, 1:2], wb[:, 1:2]), size=(gh, gw), mode="area"), 3, 1, 1)
+            rx = 1.0 + REG_SKIN_RIGID * torch.minimum(limb[..., :, 1:], limb[..., :, :-1])
+            ry = 1.0 + REG_SKIN_RIGID * torch.minimum(limb[..., 1:, :], limb[..., :-1, :])
+            smooth = (
+                (rx * wx * _charb(dx, 0.08)).mean()
+                + REG_EDGE_DISCOUNT * (rx * (1 - wx) * _charb(dx, 0.08)).mean()
+                + REG_VSMOOTH * (ry * wy * _charb(dy, 0.35)).mean()
+                + REG_VSMOOTH_EDGE * (ry * (1 - wy) * _charb(dy, 0.35)).mean()
+            )
+            fold = F.relu(dx[:, 0].abs() - jlim).pow(2).mean() + F.relu(dy[:, 1].abs() - jlim).pow(2).mean()
+            vert = (p[:, 1] / 40.0).pow(2).mean()
+            cap = F.relu(p[:, 0].abs() - REG_CAP_PX).div(16.0).pow(2).mean()
+            loss = data + REG_LAMBDA[li] * smooth + 0.05 * vert + 0.5 * cap + 8.0 * fold
+            loss.backward()
+            opt.step()
+            sched.step()
+        u = p.detach()
+    assert u is not None
+    if u.shape[-2:] != (FIELD_H, FIELD_W):
+        u = F.interpolate(u, size=(FIELD_H, FIELD_W), mode="bilinear", align_corners=False)
+    return u
+
+
+def _encode_field(u: torch.Tensor, mismatch: np.ndarray) -> np.ndarray:
+    """(1,2,FH,FW) cell-pixel field + (FH,FW) mismatch mask -> uint8 RGB.
+
+    R = dx, G = dy (128 = zero, +-127 = +-range), B = mismatch mask (0..255).
+    """
+    f = u[0].permute(1, 2, 0).cpu().numpy()
+    r = np.clip(np.round(128.0 + f[..., 0] / FIELD_RANGE_X_PX * 127.0), 1, 255).astype(np.uint8)
+    g = np.clip(np.round(128.0 + f[..., 1] / FIELD_RANGE_Y_PX * 127.0), 1, 255).astype(np.uint8)
+    b = np.clip(np.round(mismatch * 255.0), 0, 255).astype(np.uint8)
+    return np.stack([r, g, b], axis=2)
+
+
+def _decode_field(rgb: np.ndarray) -> np.ndarray:
+    """Exact inverse of _encode_field (what the shader sees): (1,3,FH,FW) = dx px, dy px, mismatch."""
+    f = rgb.astype(np.float32)
+    return np.stack(
+        [
+            (f[..., 0] - 128.0) / 127.0 * FIELD_RANGE_X_PX,
+            (f[..., 1] - 128.0) / 127.0 * FIELD_RANGE_Y_PX,
+            f[..., 2] / 255.0,
+        ],
+        axis=0,
+    )[None]
+
+
+def _smoothstep(e0: float, e1: float, x: torch.Tensor) -> torch.Tensor:
+    y = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0)
+    return y * y * (3.0 - 2.0 * y)
+
+
+def _warp_pair(
+    pm_a: torch.Tensor, pm_b: torch.Tensor, f: torch.Tensor, t: float
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Same math as the WebGL shader: advect the midpoint field (and mask) to t, warp both ends.
+
+    Returns warped A, warped B and the per-pixel dissolve weight of B.
+    """
+    H, W = pm_a.shape[-2:]
+    ff = F.interpolate(f, size=(H, W), mode="bilinear", align_corners=False)
+    ff = torch.cat([ff[:, :2] * (W / CELL_W), ff[:, 2:]], dim=1)
+    grid = _grid(H, W)
+    ft = _sample(ff, grid - (t - 0.5) * ff[:, :2].permute(0, 2, 3, 1))
+    ut = ft[:, :2].permute(0, 2, 3, 1)
+    hw = DISSOLVE_SOFT_HW + (DISSOLVE_SHARP_HW - DISSOLVE_SOFT_HW) * ft[:, 2:3]
+    w = ((t - (0.5 - hw)) / (2.0 * hw)).clamp(0.0, 1.0)
+    w = w * w * (3.0 - 2.0 * w)
+    a = _sample(pm_a, grid - t * ut)
+    b = _sample(pm_b, grid + (1.0 - t) * ut)
+    return a, b, w
+
+
+def _morph_frame(pm_a: torch.Tensor, pm_b: torch.Tensor, f: torch.Tensor, t: float) -> torch.Tensor:
+    a, b, w = _warp_pair(pm_a, pm_b, f, t)
+    return a * (1.0 - w) + b * w
+
+
+def _mismatch_mask(pm_a: torch.Tensor, pm_b: torch.Tensor, u: torch.Tensor) -> np.ndarray:
+    """Where the two views still disagree after registration (at the midpoint), in field resolution."""
+    H, W = pm_a.shape[-2:]
+    uu = F.interpolate(u, size=(H, W), mode="bilinear", align_corners=False).permute(0, 2, 3, 1)
+    grid = _grid(H, W)
+    wa = _sample(pm_a, grid - 0.5 * uu)
+    wb = _sample(pm_b, grid + 0.5 * uu)
+    diff = torch.maximum((wa[:, :3] - wb[:, :3]).abs().amax(dim=1, keepdim=True), 0.5 * (wa[:, 3:] - wb[:, 3:]).abs())
+    diff = F.interpolate(_gblur(diff, 3.0), size=(FIELD_H, FIELD_W), mode="area")
+    diff = _gblur(F.max_pool2d(diff, 5, 1, 2), 1.5)
+    return _smoothstep(MISMATCH_LO, MISMATCH_HI, diff)[0, 0].cpu().numpy()
+
+
+def _premult01(rgba_u8: np.ndarray) -> np.ndarray:
+    f = rgba_u8.astype(np.float32) / 255.0
+    return np.concatenate([f[..., :3] * f[..., 3:4], f[..., 3:4]], axis=2)
+
+
+def _qa_turntable(cells: list[np.ndarray], fields_rgb: list[np.ndarray], bg_rgb: np.ndarray) -> None:
+    """Renders the full 360° with the shader math (quantized fields) for visual + numeric QA."""
+    QA_DIR.mkdir(parents=True, exist_ok=True)
+    qa_w, qa_h = 320, 480
+    pms = [_t(cv2.resize(_premult01(c), (qa_w, qa_h), interpolation=cv2.INTER_AREA).transpose(2, 0, 1)) for c in cells]
+    fields = [_t(_decode_field(f)[0]) for f in fields_rgb]
+
+    def frame(deg: float) -> torch.Tensor:
+        kf = (deg % 360.0) / (360.0 / KF_COUNT)
+        i = int(np.floor(kf)) % KF_COUNT
+        t = kf - np.floor(kf)
+        return _morph_frame(pms[i], pms[(i + 1) % KF_COUNT], fields[i], float(t))
+
+    # (a) frame-to-frame change at 1° steps: spikes = visible pops
+    prev = frame(0.0)
+    diffs = []
+    for k in range(1, 361):
+        cur = frame(float(k))
+        diffs.append(float((cur - prev).abs().mean().item()) * 255.0)
+        prev = cur
+    diffs_arr = np.array(diffs)
+    worst = np.argsort(diffs_arr)[::-1][:6]
+    print(
+        f"  QA 1°-step change: mean={diffs_arr.mean():.2f} p95={np.percentile(diffs_arr, 95):.2f} "
+        f"max={diffs_arr.max():.2f} (worst at {', '.join(f'{w + 1}°' for w in worst)})"
+    )
+    (QA_DIR / "step_diffs.csv").write_text("deg,mean_abs_diff_255\n" + "\n".join(f"{k + 1},{d:.4f}" for k, d in enumerate(diffs)))
+
+    # (b) contact sheets: whole turn every 7.5°, and the four profile turns every 2.8125°
+    def sheet(degs: list[float], cols: int, tw: int, path: Path) -> None:
+        th = int(tw * 1.5)
+        rows = (len(degs) + cols - 1) // cols
+        out = Image.new("RGB", (cols * tw, rows * th))
+        bg = np.array([18, 21, 40], dtype=np.float32) / 255.0
+        for idx, deg in enumerate(degs):
+            pm = frame(deg)[0].permute(1, 2, 0).cpu().numpy()
+            rgb = np.clip(pm[..., :3] + bg * (1.0 - pm[..., 3:4]), 0, 1)
+            im = Image.fromarray((rgb * 255).astype(np.uint8)).resize((tw, th), Image.Resampling.LANCZOS)
+            ImageDraw.Draw(im).text((4, 3), f"{deg:.1f}", fill=(255, 230, 0))
+            r, c = divmod(idx, cols)
+            out.paste(im, (c * tw, r * th))
+        out.save(path, quality=88)
+
+    sheet([k * 7.5 for k in range(48)], 12, 150, QA_DIR / "turntable_48.jpg")
+    profile = [67.5 + k * 2.8125 for k in range(17)] + [247.5 + k * 2.8125 for k in range(17)]
+    sheet(profile, 17, 120, QA_DIR / "profile_turns.jpg")
+    print(f"  QA sheets: {QA_DIR / 'turntable_48.jpg'} , {QA_DIR / 'profile_turns.jpg'}")
 
 
 def _save_grid_qa(
@@ -726,7 +795,7 @@ def _save_grid_qa(
         a = small[..., 3:4] / 255.0
         comp = np.clip(small[..., :3] * a + bg_tile.astype(np.float32) * (1.0 - a), 0, 255).astype(np.uint8)
         bgr = cv2.cvtColor(comp, cv2.COLOR_RGB2BGR)
-        cv2.putText(bgr, f"{deg:.1f}d", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
+        cv2.putText(bgr, f"{deg:.1f}d", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (255, 255, 255), 2, cv2.LINE_AA)
         grid[r * cell_h : (r + 1) * cell_h, c * cell_w : (c + 1) * cell_w] = bgr
 
     cv2.imwrite(str(out_path), grid, [cv2.IMWRITE_JPEG_QUALITY, 86])
@@ -737,7 +806,7 @@ def main() -> None:
     BG_DIR.mkdir(parents=True, exist_ok=True)
     QA_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 1) Save crisp Retina-ready 1600x900 Floral Conservatory backdrop
+    # 1) Crisp 1600x900 Floral Conservatory backdrop
     bg_im = Image.open(FLORAL_BG_SRC).convert("RGB").resize((1600, 900), Image.Resampling.LANCZOS)
     bg_im = bg_im.filter(ImageFilter.UnsharpMask(radius=1.0, percent=55, threshold=2))
     bg_path = BG_DIR / "floral_conservatory.jpg"
@@ -745,7 +814,7 @@ def main() -> None:
     bg_rgb = np.array(bg_im, dtype=np.uint8)
     print(f"Saved conservatory background: {bg_path} ({bg_im.size})")
 
-    # 2) Extract clean zero-outline RGBA & normalize all 16 real keyframes into 768x1152
+    # 2) Extract clean RGBA, normalize all 16 keyframes into 768x1152, then remove turntable jitter
     normalized_keyframes: list[tuple[float, np.ndarray]] = []
     for deg, src_path, flip_h in KEYFRAMES_SRC:
         raw_im = Image.open(src_path).convert("RGB")
@@ -758,62 +827,73 @@ def main() -> None:
             )
         rgb = np.array(raw_im, dtype=np.uint8)
         rgba = _extract_gray_backdrop_rgba(rgb, deg)
-        norm = _normalize_turnaround_view(rgba, deg)
-        normalized_keyframes.append((deg, norm))
+        normalized_keyframes.append((deg, _normalize_turnaround_view(rgba, deg)))
+    print("Removing per-view turntable jitter...")
+    keyframes = [(deg, _bleed_rgb_edges(rgba)) for deg, rgba in _align_turntable(normalized_keyframes)]
 
-    # 3) Save full-res crisp 0° WebP master for Live2D front-facing Close-Up & Portrait mode
-    front_rgba = normalized_keyframes[0][1]
+    # 3) Full-res crisp 0° master (Live2D face rig + keyframe 0 of the morph)
+    front_rgba = keyframes[0][1]
     view_000_path = OUT_DIR / "view_000.webp"
-    Image.fromarray(front_rgba, mode="RGBA").save(
-        view_000_path, format="WEBP", quality=93, method=4, exact=True
-    )
-    print(f"Saved crisp 0° master: {view_000_path} ({view_000_path.stat().st_size / 1024:.1f} KB)")
+    Image.fromarray(front_rgba, mode="RGBA").save(view_000_path, format="WEBP", quality=93, method=4, exact=True)
+    print(f"Saved crisp 0° master: {view_000_path.name} ({view_000_path.stat().st_size / 1024:.1f} KB)")
 
-    # 4) Synthesize 48 ultra-smooth frames (7.5° per frame!) via bidirectional DIS optical flow
-    print("Synthesizing 48 frames (16 keyframes + 32 optical-flow intermediates)...")
-    frames_48 = _synthesize_48_frames(normalized_keyframes)
-    assert len(frames_48) == 48
+    # 4) 16 keyframes -> one 2560x3840 WebP atlas (640x960 cells)
+    cells: list[np.ndarray] = []
+    atlas_kf = np.zeros((ATLAS_ROWS * CELL_H, ATLAS_COLS * CELL_W, 4), dtype=np.uint8)
+    for idx, (_deg, rgba) in enumerate(keyframes):
+        sm = np.array(Image.fromarray(rgba, mode="RGBA").resize((CELL_W, CELL_H), Image.Resampling.LANCZOS), dtype=np.uint8)
+        sm = _bleed_rgb_edges(sm)
+        cells.append(sm)
+        r, c = divmod(idx, ATLAS_COLS)
+        atlas_kf[r * CELL_H : (r + 1) * CELL_H, c * CELL_W : (c + 1) * CELL_W] = sm
+    kf_path = OUT_DIR / "atlas_kf.webp"
+    Image.fromarray(atlas_kf, mode="RGBA").save(kf_path, format="WEBP", quality=91, method=4, exact=True)
+    print(f"Saved 16-keyframe atlas ({ATLAS_COLS * CELL_W}x{ATLAS_ROWS * CELL_H}): {kf_path.stat().st_size / 1024:.1f} KB")
 
-    # 5) Pack into 3 lightweight 4x4 WebP atlases (2048x3072 each, exact=True preserves bled edge RGB!)
-    atlas_urls: list[str] = []
-    total_atlas_bytes = 0
-    for a_idx in range(3):
-        atlas = np.zeros((ATLAS_ROWS * CELL_H, ATLAS_COLS * CELL_W, 4), dtype=np.uint8)
-        chunk = frames_48[a_idx * FRAMES_PER_ATLAS : (a_idx + 1) * FRAMES_PER_ATLAS]
-        for slot, (_deg, cell) in enumerate(chunk):
-            r, c = divmod(slot, ATLAS_COLS)
-            atlas[r * CELL_H : (r + 1) * CELL_H, c * CELL_W : (c + 1) * CELL_W] = cell
-        a_path = OUT_DIR / f"atlas_{a_idx}.webp"
-        Image.fromarray(atlas, mode="RGBA").save(
-            a_path, format="WEBP", quality=90, method=4, exact=True
+    # 5) Symmetric registration for every neighbouring pair -> 8-bit midpoint field atlas
+    print(f"Registering {KF_COUNT} neighbouring pairs on {DEVICE}...")
+    field_atlas = np.zeros((ATLAS_ROWS * FIELD_H, ATLAS_COLS * FIELD_W, 3), dtype=np.uint8)
+    fields_rgb: list[np.ndarray] = []
+    feats = [_t(_reg_features(c.astype(np.float32) / 255.0)) for c in cells]
+    pms_full = [_t(_premult01(c).transpose(2, 0, 1)) for c in cells]
+    for i in range(KF_COUNT):
+        j = (i + 1) % KF_COUNT
+        t0 = time.time()
+        u = _register_pair(feats[i], feats[j])
+        u_q = _t(_decode_field(_encode_field(u, np.zeros((FIELD_H, FIELD_W), np.float32)))[0, :2])
+        mismatch = _mismatch_mask(pms_full[i], pms_full[j], u_q)
+        enc = _encode_field(u, mismatch)
+        fields_rgb.append(enc)
+        r, c = divmod(i, ATLAS_COLS)
+        field_atlas[r * FIELD_H : (r + 1) * FIELD_H, c * FIELD_W : (c + 1) * FIELD_W] = enc
+        mag = u.norm(dim=1)
+        clipped = float((u[:, 0].abs() > FIELD_RANGE_X_PX).float().mean().item() * 100.0)
+        print(
+            f"  pair [{keyframes[i][0]:05.1f} -> {keyframes[j][0]:05.1f}] {time.time() - t0:4.1f}s "
+            f"|u| p95={torch.quantile(mag.flatten(), 0.95).item():5.1f}px max={mag.max().item():5.1f}px clipped={clipped:.2f}% "
+            f"mismatch={float((mismatch > 0.5).mean()) * 100.0:4.1f}%"
         )
-        sz = a_path.stat().st_size
-        total_atlas_bytes += sz
-        atlas_urls.append(f"/live2d/haerin_360/atlas_{a_idx}.webp?v={ASSET_VER}")
-        print(f"Saved {a_path.name}: {sz / 1024:.1f} KB")
-    print(f"Total 3-atlas payload: {total_atlas_bytes / (1024 * 1024):.2f} MB")
+    field_path = OUT_DIR / "morph_field.png"
+    Image.fromarray(field_atlas, mode="RGB").save(field_path, optimize=True)
+    print(f"Saved morph field atlas ({field_atlas.shape[1]}x{field_atlas.shape[0]}): {field_path.stat().st_size / 1024:.1f} KB")
 
-    # Quick roundtrip check that WebP exact=True preserved bled RGB in alpha=0 pixels near hair!
-    decoded_a0 = np.array(Image.open(OUT_DIR / "atlas_0.webp").convert("RGBA"), dtype=np.uint8)
-    cell0 = decoded_a0[:CELL_H, :CELL_W]
-    zero_a_near_fg = (cell0[..., 3] == 0) & (
-        cv2.dilate((cell0[..., 3] > 200).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    # 6) Remove assets of earlier turntable generations
+    legacy = (
+        list(OUT_DIR.glob("view_*.png"))
+        + list(OUT_DIR.glob("atlas_[0-9].webp"))
+        + [OUT_DIR / n for n in ("anchors_a.png", "anchors_b.png", "flow_fwd.png", "flow_bwd.png")]
     )
-    if np.any(zero_a_near_fg):
-        mean_rgb = cell0[zero_a_near_fg][:, :3].mean(axis=0)
-        print(f"WebP alpha=0 edge RGB check (near fg): mean=({mean_rgb[0]:.1f},{mean_rgb[1]:.1f},{mean_rgb[2]:.1f})")
-
-    # 6) Delete legacy unused view_*.png files so Cloudflare doesn't upload stale assets
-    for legacy_png in sorted(OUT_DIR.glob("view_*.png")):
-        legacy_png.unlink()
-        print(f"Removed legacy {legacy_png.name}")
+    for path in legacy:
+        if path.exists():
+            path.unlink()
+            print(f"Removed legacy {path.name}")
 
     # 7) Calibrate front landmarks & depth map on view_000
     rig = _detect_landmarks_front(front_rgba)
     depth = _build_depth_map(front_rgba, rig)
     Image.fromarray(depth, mode="L").save(OUT_DIR / "depth_000.png", optimize=True)
 
-    # Save square portrait thumbnail over conservatory backdrop
+    # Square portrait thumbnail over the conservatory backdrop
     H, W = front_rgba.shape[:2]
     eye_y_px = int(0.5 * (rig["eyeL"]["v"] + rig["eyeR"]["v"]) * H)
     cx_px = int(rig["faceCx"] * W)
@@ -834,46 +914,35 @@ def main() -> None:
     rig_json = {
         "id": "haerin_360",
         "name": "Haerin Conservatory 360",
-        "subtitle": "48-Frame 360° Interactive Live2D · Floral Conservatory",
+        "subtitle": "Smooth 360° Turntable · Floral Conservatory",
         "accent": "#f472b6",
         "characterUrl": f"/live2d/haerin_360/view_000.webp?v={ASSET_VER}",
         "depthUrl": f"/live2d/haerin_360/depth_000.png?v={ASSET_VER}",
         "thumbUrl": f"/live2d/haerin_360/thumb.jpg?v={ASSET_VER}",
         "backgroundUrl": f"/live2d/bg/floral_conservatory.jpg?v={ASSET_VER}",
-        "frameCount": 48,
+        "mode": "sym_morph",
+        "keyframeCount": KF_COUNT,
         "atlasCols": ATLAS_COLS,
         "atlasRows": ATLAS_ROWS,
         "cellWidth": CELL_W,
         "cellHeight": CELL_H,
-        "atlases": atlas_urls,
+        "kfAtlasUrl": f"/live2d/haerin_360/atlas_kf.webp?v={ASSET_VER}",
+        "fieldUrl": f"/live2d/haerin_360/morph_field.png?v={ASSET_VER}",
+        "fieldWidth": FIELD_W,
+        "fieldHeight": FIELD_H,
+        "fieldRangeX": round(FIELD_RANGE_X_PX / CELL_W, 6),
+        "fieldRangeY": round(FIELD_RANGE_Y_PX / CELL_H, 6),
+        "dissolveSoft": DISSOLVE_SOFT_HW,
+        "dissolveSharp": DISSOLVE_SHARP_HW,
         "rig": rig,
     }
     (OUT_DIR / "rig.json").write_text(json.dumps(rig_json, indent=2), encoding="utf-8")
+    print("Saved rig.json")
 
-    # 8) Render compact diagnostic QA strips into /tmp/haerin48_qa/
-    _save_grid_qa(normalized_keyframes, 4, 4, 240, 360, "dark", bg_rgb, QA_DIR / "keyframes_16_dark.jpg")
-    _save_grid_qa(frames_48[0:7], 7, 1, 240, 360, "floral", bg_rgb, QA_DIR / "interp_0_to_45_strip.jpg")
-    # Check mirrored 67.5° -> 90° -> 112.5° -> 135° region (frames 8..18, step 2 -> 60°, 75°, 90°, 105°, 120°, 135°)
-    mid_check = [frames_48[k] for k in (9, 10, 11, 12, 13, 14, 15)]
-    _save_grid_qa(mid_check, 7, 1, 240, 360, "floral", bg_rgb, QA_DIR / "interp_67_to_112_strip.jpg")
-    mid_check_r = [frames_48[k] for k in (33, 34, 35, 36, 37, 38, 39)]
-    _save_grid_qa(mid_check_r, 7, 1, 240, 360, "floral", bg_rgb, QA_DIR / "interp_247_to_292_strip.jpg")
-
-    # 250%-zoomed bilinear edge check directly on decoded WebP atlas_0 cell 0!
-    c0f = cell0.astype(np.float32)
-    w_s = cv2.resize(c0f, (int(CELL_W * 0.73), int(CELL_H * 0.73)), interpolation=cv2.INTER_LINEAR)
-    w_u = cv2.resize(w_s, (CELL_W, CELL_H), interpolation=cv2.INTER_LINEAR)
-    crop = w_u[200:400, 95:245]
-    al = crop[..., 3:4] / 255.0
-    c_dark = np.clip(crop[..., :3] * al + np.array([18.0, 24.0, 46.0]) * (1.0 - al), 0, 255).astype(np.uint8)
-    c_sky = np.clip(crop[..., :3] * al + np.array([210.0, 228.0, 248.0]) * (1.0 - al), 0, 255).astype(np.uint8)
-    edge_zoom = np.hstack(
-        [cv2.resize(c_dark, (360, 480), interpolation=cv2.INTER_NEAREST), cv2.resize(c_sky, (360, 480), interpolation=cv2.INTER_NEAREST)]
-    )
-    Image.fromarray(edge_zoom).save(QA_DIR / "edge_zoom_48.jpg", quality=92)
-
-    print("Landmarks 000:", json.dumps(rig, indent=2))
-    print("HAERIN_48_PIPELINE_DONE")
+    # 8) QA: replay the exact shader math over the whole circle
+    _qa_turntable(cells, fields_rgb, bg_rgb)
+    _save_grid_qa(list(zip([d for d, _ in keyframes], cells)), 8, 2, 160, 240, "dark", bg_rgb, QA_DIR / "keyframes_aligned.jpg")
+    print("HAERIN_SYM_MORPH_PIPELINE_DONE")
 
 
 if __name__ == "__main__":
