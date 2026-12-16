@@ -44,7 +44,7 @@ export const HAERIN_STYLES: HaerinStyleMeta[] = [
     id: 'haerin_360',
     name: 'Haerin Conservatory 360',
     subtitle: 'Smooth 60 FPS 360° Turntable · Floral Conservatory · GLB Ready',
-    rigUrl: '/live2d/haerin_360/rig.json?v=hsym1',
+    rigUrl: '/live2d/haerin_360/rig.json?v=hsym3',
     thumbUrl: '/live2d/haerin_360/thumb.jpg?v=hsym1',
     accent: '#f472b6',
   },
@@ -70,6 +70,38 @@ interface EyeLandmark {
   ry: number;
 }
 
+/** Measured eyelid contours of a rig image (image uv, v down) for the real sliding-lid blink. */
+interface LidRig {
+  /** outer corner (u, v), inner corner (u, v) */
+  eyeL: [number, number, number, number];
+  eyeR: [number, number, number, number];
+  /** lid edge profile (A, B, C, p): edge = base -/+ (A + B s + C s^2) * (4 t (1 - t))^p, s = t - 0.5, in v units */
+  upper: [number, number, number, number];
+  lower: [number, number, number, number];
+  /** painted upper liner thickness, the happy (^ ^) arc lift and how far past the lower lid a shut lid tucks, in v units */
+  linerV: number;
+  happyLiftV: number;
+  closeMarginV: number;
+}
+
+/** Measured lips of a rig image (image uv) so the mouth can part along its real seam. */
+interface LipRig {
+  cx: number;
+  seamV: number;
+  halfW: number;
+  upperV: number;
+  lowerV: number;
+  /** max jaw drop / upper-lip lift at full opening, and where the jaw motion fades out */
+  dropV: number;
+  liftV: number;
+  jawEndV: number;
+  /** cupid's-bow dip of the seam at the centre (v) and its width (u) */
+  seamDipV: number;
+  seamDipU: number;
+  /** lower half of the painted seam line, skipped by the parting lower lip so the opening has no black rim (v) */
+  seamSkipV: number;
+}
+
 interface RigSpec {
   width: number;
   height: number;
@@ -86,6 +118,8 @@ interface RigSpec {
   shoulderV: number;
   skinRGB: [number, number, number];
   lipRGB: [number, number, number];
+  lids?: LidRig;
+  lips?: LipRig;
 }
 
 interface RigFileJson {
@@ -567,6 +601,16 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
   uniform float uBrowUp;
   uniform float uBrowConcern;
   uniform float uTime;
+  uniform float uLidOn;      // 1 = measured lid contours available (real sliding-lid blink)
+  uniform vec4 uLidL;        // outer corner (u, v), inner corner (u, v)
+  uniform vec4 uLidR;
+  uniform vec4 uLidUp;       // upper lid edge profile (A, B, C, p)
+  uniform vec4 uLidLo;       // lower lid edge profile (A, B, C, p)
+  uniform vec3 uLidMisc;     // painted liner thickness, happy-arc lift, shut-lid margin (v)
+  uniform float uLipOn;      // 1 = measured lips available (real parting lips)
+  uniform vec4 uLip0;        // centre u, seam v, half-width u, upper-lip thickness v
+  uniform vec4 uLip1;        // lower-lip thickness v, jaw drop v, upper-lip lift v, jaw fade-out v
+  uniform vec4 uLip2;        // seam dip v, dip width u, seam skip v, unused
 
   varying vec2 vUv;
   varying float vDepth;
@@ -595,9 +639,125 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
     return vec3(f.x, -f.y, c.b);
   }
 
+  float lumaOf(vec3 c) {
+    return dot(c, vec3(0.3, 0.59, 0.11));
+  }
+
+  // Measured lid edge at t (0 = outer corner, 1 = inner corner): sgn -1 = upper, +1 = lower
+  float lidEdge(vec4 lid, vec4 prof, float t, float sgn) {
+    float w = 4.0 * t * (1.0 - t);
+    float s = t - 0.5;
+    return mix(lid.y, lid.w, t) + sgn * (prof.x + prof.y * s + prof.z * s * s) * pow(w, prof.w);
+  }
+
+  // Skin around a closing eye at t across it: the lid skin just above the liner (ab) and the skin
+  // under the eye (bl). Read at five fixed anchors per eye and blended smoothly across it, so a lid
+  // can never streak; bangs strands and lower lashes are rejected.
+  void lidSkins(vec4 lid, float t, out vec3 ab, out vec3 bl) {
+    vec3 above = vec3(0.0);
+    vec3 below = vec3(0.0);
+    float wa = 0.0;
+    float wb = 0.0;
+    float na = 0.0;
+    float nb = 0.0;
+    for (int i = 0; i < 5; i++) {
+      float ti = 0.1 + 0.2 * float(i);
+      float dt = (t - ti) / 0.3;
+      float g = exp(-dt * dt);
+      float xi = mix(lid.x, lid.z, ti);
+      vec3 a = texture2D(uCharMap, toGlUv(vec2(xi, lidEdge(lid, uLidUp, ti, -1.0) - uLidMisc.x - 0.0019))).rgb;
+      vec3 c = texture2D(uCharMap, toGlUv(vec2(xi, lidEdge(lid, uLidLo, ti, 1.0) + uLidMisc.z + 0.0038))).rgb;
+      float la = lumaOf(a);
+      float lb = lumaOf(c);
+      // map samples are linear (sRGB-decoded): skin sits around 0.3-0.55, bangs strands below 0.15
+      float sa = smoothstep(0.14, 0.32, la);
+      float sb = smoothstep(0.14, 0.32, lb);
+      above += a * sa * g;
+      below += c * sb * g;
+      wa += sa * g;
+      wb += sb * g;
+      na += sa;
+      nb += sb;
+    }
+    vec3 skinLin = uSkinRGB * uSkinRGB;   // the rig's skin colour is sRGB; bring it to the samples' space
+    bl = mix(skinLin, below / max(wb, 1e-5), smoothstep(0.3, 1.5, nb) * smoothstep(0.02, 0.2, wb));
+    ab = mix(bl, above / max(wa, 1e-5), smoothstep(0.3, 1.5, na) * smoothstep(0.02, 0.2, wa));
+  }
+
+  // Real blink on the painted eye: the upper lid's own liner slides down to the lower lid while
+  // the lid behind it is filled with the surrounding skin (bangs-safe), so the eye closes like a
+  // lid instead of being patched over. Returns 1 where it took over the pixel.
+  // The lid always travels the full blink: a half-closed lid reads as a broken eye, so near the
+  // rig's angle limit the caller cross-fades the whole closed eye instead.
+  float applyLid(inout vec2 pImg, vec4 lid, float blink, float happy,
+                 out float cover, out vec3 coverCol) {
+    cover = 0.0;
+    coverCol = uSkinRGB;
+    float hap = clamp(happy, 0.0, 1.0);
+    float b = clamp(max(blink, hap), 0.0, 1.0);
+    if (b < 0.002) return 0.0;
+    float t = (pImg.x - lid.x) / (lid.z - lid.x);
+    if (t <= 0.0 || t >= 1.0) return 0.0;
+    float w = 4.0 * t * (1.0 - t);
+    float yBase = mix(lid.y, lid.w, t);
+    float yUp = lidEdge(lid, uLidUp, t, -1.0) - 0.00026;   // bottom of the painted liner
+    float yLo = lidEdge(lid, uLidLo, t, 1.0);              // bottom of the eye opening
+    float yShut = yLo + uLidMisc.z * sqrt(w);              // a shut lid tucks just past the lower lid
+    float yHappy = yBase - uLidMisc.y * pow(w, 0.8);       // ^ ^ : where the lids meet in an eye-smile
+    float e = mix(yUp, mix(yShut, yHappy, hap / max(b, 1e-4)), b);   // lower edge of the moving lash line
+    float eLo = mix(yLo, yHappy, hap);                     // top of the lower lid (rises in an eye-smile)
+    float lowBand = 0.0032;                                // painted waterline + lower lashes
+    float liner = uLidMisc.x;
+    float yTop = yUp - liner;                              // top of the painted liner (stays put)
+    float y = pImg.y;
+    vec3 ab;
+    vec3 bl;
+    // as the lid comes down the painted crease above it relaxes: feather the lid into the skin
+    // above over ~3 px (tint only; the painted pixel stays underneath)
+    float feather = 0.0026;
+    if (y < yTop && y > yTop - feather) {
+      lidSkins(lid, t, ab, bl);
+      cover = smoothstep(yTop - feather, yTop, y) * 0.7 * smoothstep(0.02, 0.4, b) * (1.0 - 0.5 * hap);
+      coverCol = ab * mix(0.96, 1.0, sqrt(w));
+      return 0.0;
+    }
+    float yEnd = max(max(e, yShut), hap > 0.01 ? yLo + lowBand : 0.0) + 0.0004;
+    if (y < yTop || y > yEnd) return 0.0;
+    if (y < e - liner) {
+      float k = clamp((y - yTop) / max(e - liner - yTop, 1e-5), 0.0, 1.0);
+      lidSkins(lid, t, ab, bl);
+      vec3 skin = mix(ab, bl, 0.45 * smoothstep(0.3, 1.0, k));
+      // a convex lid: soft light across the middle, a rosy shadow rolling into the lashes
+      float shade = mix(1.0, 0.88, smoothstep(0.55, 1.0, k)) * mix(0.96, 1.0, sqrt(w));
+      coverCol = skin * shade * mix(vec3(1.0), vec3(1.0, 0.96, 0.96), smoothstep(0.4, 1.0, k));
+      cover = 1.0;
+      return 1.0;
+    }
+    if (y <= e) {
+      pImg.y -= e - yUp;   // the real liner, carried down with the lid
+      return 1.0;
+    }
+    if (hap > 0.01) {
+      // ^ ^ eyes: the cheek pushes the lower lid up to meet the arc, its own painted lashes riding
+      // along, and the under-eye skin fills in below them
+      if (y < eLo) return 0.0;
+      if (y <= eLo + lowBand) {
+        pImg.y += yLo - eLo;
+        return 1.0;
+      }
+      float kb = clamp((y - eLo - lowBand) / max(yLo - eLo, 1e-5), 0.0, 1.0);
+      lidSkins(lid, t, ab, bl);
+      coverCol = bl * mix(0.9, 1.0, smoothstep(0.0, 0.45, kb));
+      cover = 1.0 - 0.55 * smoothstep(0.6, 1.0, kb);
+      return 1.0;
+    }
+    return 0.0;
+  }
+
   void applyEye(
     inout vec2 pImg,
     vec4 eye,
+    vec4 lid,
     float blink,
     float happy,
     float rigW,
@@ -606,13 +766,15 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
     out float lashLine,
     out float creaseLine,
     out float sparkleBoost,
-    out vec3 lidSkin
+    out vec3 lidSkin,
+    out float lidOwned
   ) {
     lidCover = 0.0;
     lashLine = 0.0;
     creaseLine = 0.0;
     sparkleBoost = 0.0;
     lidSkin = uSkinRGB;
+    lidOwned = 0.0;
     if (rigW < 0.02) return;
 
     vec2 eyeCtr = vec2(eye.x, eye.y + eye.w * 0.16);
@@ -623,14 +785,21 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
     float effBlink = max(blink, happy) * rigW;
     float awakeFactor = 1.0 - smoothstep(0.05, 0.55, effBlink);
 
+    // 0) Measured rigs close the eye with the real sliding lid (decided on the unwarped point)
+    if (uLidOn > 0.5) {
+      lidOwned = applyLid(pImg, lid, blink, happy, lidCover, lidSkin);
+      // a feathered (not owned) pixel has no open-eye cross-fade, so it fades with the rig instead
+      if (lidOwned < 0.5) lidCover *= smoothstep(0.02, 0.45, rigW);
+    }
+
     // 1) Crisp, Ultra-Gentle Iris-Only 60 FPS Gaze Tracking
     vec2 irisRel = (pImg - vec2(eye.x, eye.y + eye.w * 0.14)) / vec2(eye.z * 0.60, eye.w * 0.80);
-    float gazeEnv = exp(-dot(irisRel, irisRel) * 2.5) * awakeFactor * rigW;
+    float gazeEnv = exp(-dot(irisRel, irisRel) * 2.5) * awakeFactor * rigW * (1.0 - lidOwned);
     pImg.x -= uGaze.x * eye.z * 0.15 * gazeEnv;
     pImg.y += uGaze.y * eye.w * 0.13 * gazeEnv;
 
     // 2) Subtle luminous iris catchlight twinkle
-    if (awakeFactor > 0.5 && rAlmond < 1.0) {
+    if (awakeFactor > 0.5 && rAlmond < 1.0 && lidOwned < 0.5) {
       vec2 specPos = vec2(-0.18 + uGaze.x * 0.11, -0.18 - uGaze.y * 0.09);
       vec2 dSpec = (irisRel - specPos) / vec2(0.20, 0.24);
       float twinkle = 0.82 + 0.18 * sin(uTime * 3.1 + sideSign * 0.6);
@@ -638,7 +807,7 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
     }
 
     // 3) Hair-Free Under-Eye + Nose-Bridge Skin Sampling (zero dark bangs contamination, zero oval seam!)
-    if (effBlink > 0.04 && rAlmond < 1.22) {
+    if (uLidOn < 0.5 && effBlink > 0.04 && rAlmond < 1.22) {
       vec3 sBotC = texture2D(uCharMap, toGlUv(vec2(eyeCtr.x, eyeCtr.y + eyeRad.y * 1.18))).rgb;
       vec3 sIn   = texture2D(uCharMap, toGlUv(vec2(mix(eyeCtr.x, 0.5, 0.62), eyeCtr.y + eyeRad.y * 0.45))).rgb;
       vec3 baseSkin = mix(sBotC, sIn, 0.35);
@@ -681,12 +850,14 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
   // The turntable morph calls this with its warped source point, so blinks / lip-sync / brows stay
   // glued to the face while it starts to turn.
   vec4 shadeFront(vec2 pImg, float rigW) {
-    float lidL = 0.0, lashL = 0.0, creaseL = 0.0, sparkL = 0.0;
-    float lidR = 0.0, lashR = 0.0, creaseR = 0.0, sparkR = 0.0;
+    float lidL = 0.0, lashL = 0.0, creaseL = 0.0, sparkL = 0.0, ownL = 0.0;
+    float lidR = 0.0, lashR = 0.0, creaseR = 0.0, sparkR = 0.0, ownR = 0.0;
+    vec2 pEyeIn = pImg;
     vec3 skinL = uSkinRGB;
     vec3 skinR = uSkinRGB;
     float mouthCavityMask = 0.0;
     vec3 mouthCavityColor = vec3(0.0);
+    float lipShade = 0.0;
 
     if (rigW > 0.02) {
       // 1) Expressive Independent Inner/Outer Eyebrow Acting (softened so wispy bangs stay 100% natural!)
@@ -704,8 +875,9 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
       pImg.y += (uBrowUp * 0.36 + uBrowSkep * 0.58 + uBrowConcern * 0.56 * innerTiltR) * uEyeR.w * envBR;
 
       // 2) Live2D Eye Gaze + Catchlight + Blink / Wink / Happy Crescent Evaluation
-      applyEye(pImg, uEyeL, uBlinkL, uHappyEyes, rigW, -1.0, lidL, lashL, creaseL, sparkL, skinL);
-      applyEye(pImg, uEyeR, uBlinkR, uHappyEyes, rigW,  1.0, lidR, lashR, creaseR, sparkR, skinR);
+      pEyeIn = pImg;
+      applyEye(pImg, uEyeL, uLidL, uBlinkL, uHappyEyes, rigW, -1.0, lidL, lashL, creaseL, sparkL, skinL, ownL);
+      applyEye(pImg, uEyeR, uLidR, uBlinkR, uHappyEyes, rigW,  1.0, lidR, lashR, creaseR, sparkR, skinR, ownR);
 
       // 3) Natural Closed Smile & 5-Vowel Lip-Sync Opening
       vec2 mRel = (pImg - uMouth.xy) / uMouth.zw;
@@ -717,7 +889,74 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
       pImg.x -= (pImg.x - uMouth.x) * smileSpread;
 
       float effMouthOpen = uMouthOpen * rigW;
-      if (effMouthOpen > 0.04) {
+      if (uLipOn > 0.5) {
+        if (effMouthOpen > 0.012) {
+          // Real parting lips: the lower lip and chin ride down with the jaw and the upper lip lifts
+          // a touch, split exactly at the painted seam; only the gap that opens between them shows
+          // the mouth interior (nothing is pasted over closed lips).
+          float open = smoothstep(0.012, 0.95, effMouthOpen);
+          float pucker = clamp((0.5 - clamp(uMouthWidth, 0.0, 1.0)) * 1.6, -0.6, 1.0);
+          float wideV = max(-pucker, 0.0);
+          float roundV = max(pucker, 0.0);
+          float cx = uLip0.x;
+          float hw = uLip0.z;
+          vec2 pO = pImg;
+          float dipX = (pO.x - cx) / uLip2.y;
+          float seam = uLip0.y + uLip2.x * exp(-dipX * dipX) * (1.0 - 0.8 * smoothstep(0.1, 0.55, effMouthOpen));
+          vec2 lipN = vec2((pO.x - cx) / (hw * 1.35), (pO.y - seam) / (uLip0.w + uLip1.x));
+          float sq = 0.16 * pucker * open * exp(-dot(lipN, lipN) * 1.1);
+          pImg.x = cx + (pO.x - cx) * (1.0 + sq);   // o / u pucker the lips, i / e stretch them
+
+          // the lips part in the middle; the corners stay joined
+          float hwOpen = hw * 0.9 * (1.0 - 0.12 * roundV * open) * (1.0 + 0.05 * wideV * open);
+          float tx = (pO.x - cx) / hwOpen;
+          float lens = abs(tx) < 1.0 ? pow(1.0 - tx * tx, mix(0.8, 0.55, roundV)) : 0.0;
+          float drop = open * uLip1.y * mix(1.0, 0.7, wideV);
+          float D = drop * lens;
+          float U = open * uLip1.z * lens;
+          float topEdge = seam - U;
+          float botEdge = seam + D;
+          if (pO.y < topEdge) {
+            pImg.y = pO.y + U * (1.0 - smoothstep(0.0, uLip0.w * 2.2, topEdge - pO.y));
+          } else if (pO.y > botEdge) {
+            float jx = (pO.x - cx) / (hw * 1.7);
+            float jaw = exp(-jx * jx);
+            float lat = mix(lens, max(lens, jaw), smoothstep(seam + uLip1.x * 0.9, seam + uLip1.x * 1.8, pO.y));
+            float fall = 1.0 - smoothstep(seam + uLip1.x, uLip1.w, pO.y);
+            // the parting lower lip starts below the painted seam line, so the opening gets no black rim
+            float lipIn = smoothstep(0.05, 0.4, open) * smoothstep(0.0, 0.35, lens);
+            float dB = pO.y - botEdge;
+            pImg.y = pO.y - drop * lat * fall + uLip2.z * lipIn * (1.0 - smoothstep(0.0, uLip1.x * 0.4, dB));
+            // its inner, wetter edge sits a touch darker
+            lipShade = (1.0 - smoothstep(0.0, 0.0012, dB)) * 0.2 * lipIn;
+          } else {
+            pImg.y = seam;
+          }
+
+          float aa = 0.00032;
+          float gap = smoothstep(topEdge - aa, topEdge + aa, pO.y) * (1.0 - smoothstep(botEdge - aa, botEdge + aa, pO.y));
+          if (gap > 0.0 && lens > 0.0) {
+            float ax = abs(tx);
+            float dTop = pO.y - topEdge;   // depth under the upper lip (v)
+            float dBot = botEdge - pO.y;   // height above the lower lip (v)
+            // a dark, warm interior: deepest in the shadow under the upper lip and toward the corners
+            float inner = smoothstep(0.0, 0.0028, dTop) * (1.0 - smoothstep(0.35, 0.95, ax));
+            vec3 col = mix(vec3(0.11, 0.03, 0.038), vec3(0.25, 0.075, 0.085), inner);
+            // upper teeth: a soft, shaded band tucked under the upper lip, only once open enough
+            float teethPx = min(0.0019 * (1.0 + 0.25 * wideV) * (1.0 - 0.6 * roundV), 0.42 * (botEdge - topEdge));
+            float teeth = (1.0 - smoothstep(teethPx * 0.5, teethPx, dTop)) * (1.0 - smoothstep(0.28, 0.62, ax))
+              * smoothstep(0.35, 0.75, open);
+            vec3 teethCol = vec3(0.6, 0.55, 0.54) * mix(0.6, 1.0, smoothstep(0.0, teethPx * 0.5, dTop));
+            col = mix(col, teethCol, teeth * 0.72);
+            // tongue: a dim rosy mound at the bottom of a wide-open mouth
+            float tonguePx = 0.0026 * smoothstep(0.45, 0.9, open);
+            float tongue = (1.0 - smoothstep(tonguePx * 0.4, tonguePx, dBot)) * (1.0 - smoothstep(0.3, 0.75, ax));
+            col = mix(col, vec3(0.44, 0.16, 0.18), tongue * 0.8);
+            mouthCavityColor = col;
+            mouthCavityMask = gap;
+          }
+        }
+      } else if (effMouthOpen > 0.04) {
         float openAmt = smoothstep(0.04, 1.0, effMouthOpen);
         float wScale = 0.70 + uMouthWidth * 0.38;
         float halfW = mix(0.60, 0.88 * wScale, smoothstep(0.05, 0.55, openAmt));
@@ -761,10 +1000,20 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
       }
       if (lidL > 0.005) colF = mix(colF, skinL, lidL);
       if (lidR > 0.005) colF = mix(colF, skinR, lidR);
+      // Past ~7° the face rig hands over to the next turntable view: a closed lid fades out as a
+      // whole (cross-fade with the open eye) instead of being drawn half-closed
+      if (max(ownL, ownR) > 0.5) {
+        float lidFade = smoothstep(0.02, 0.45, rigW);
+        if (lidFade < 0.999) {
+          vec3 openCol = texture2D(uCharMap, clamp(toGlUv(pEyeIn), 0.0, 1.0)).rgb;
+          colF = mix(openCol, colF, lidFade);
+        }
+      }
       float creaseTotal = max(creaseL, creaseR);
       if (creaseTotal > 0.005) colF = mix(colF, vec3(0.56, 0.37, 0.35), creaseTotal);
       float lashTotal = max(lashL, lashR);
       if (lashTotal > 0.005) colF = mix(colF, vec3(0.17, 0.11, 0.11), lashTotal * 0.86);
+      if (lipShade > 0.005) colF *= 1.0 - lipShade;
       if (mouthCavityMask > 0.005) colF = mix(colF, mouthCavityColor, mouthCavityMask);
       if (uBlush > 0.01) {
         vec2 chkL = vec2(uEyeL.x - uEyeL.z * 0.18, uEyeL.y + uEyeL.w * 2.55);
@@ -1776,6 +2025,22 @@ export class HaerinCustom3DEngine {
       uBrowSkep: { value: 0 },
       uBrowUp: { value: 0.14 },
       uBrowConcern: { value: 0 },
+      uLidOn: { value: rig.lids ? 1 : 0 },
+      uLidL: { value: new THREE.Vector4(...(rig.lids?.eyeL ?? [0, 0, 1, 0])) },
+      uLidR: { value: new THREE.Vector4(...(rig.lids?.eyeR ?? [0, 0, 1, 0])) },
+      uLidUp: { value: new THREE.Vector4(...(rig.lids?.upper ?? [0, 0, 0, 1])) },
+      uLidLo: { value: new THREE.Vector4(...(rig.lids?.lower ?? [0, 0, 0, 1])) },
+      uLidMisc: {
+        value: new THREE.Vector3(rig.lids?.linerV ?? 0.003, rig.lids?.happyLiftV ?? 0.003, rig.lids?.closeMarginV ?? 0.0007),
+      },
+      uLipOn: { value: rig.lips ? 1 : 0 },
+      uLip0: {
+        value: new THREE.Vector4(rig.lips?.cx ?? 0.5, rig.lips?.seamV ?? 0.25, rig.lips?.halfW ?? 0.03, rig.lips?.upperV ?? 0.006),
+      },
+      uLip1: {
+        value: new THREE.Vector4(rig.lips?.lowerV ?? 0.01, rig.lips?.dropV ?? 0.006, rig.lips?.liftV ?? 0.001, rig.lips?.jawEndV ?? 0.29),
+      },
+      uLip2: { value: new THREE.Vector4(rig.lips?.seamDipV ?? 0, rig.lips?.seamDipU ?? 0.005, rig.lips?.seamSkipV ?? 0, 0) },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -2717,15 +2982,18 @@ export class HaerinCustom3DEngine {
       let bw = 0;
       if (this.blinkPhase > 0) {
         this.blinkPhase += dt;
-        const closeDur = 0.055;
-        const holdDur = 0.022;
-        const openDur = 0.092;
+        // Natural lid timing (~0.27 s): eased close, brief hold, slower eased open
+        const closeDur = 0.08;
+        const holdDur = 0.04;
+        const openDur = 0.15;
         if (this.blinkPhase < closeDur) {
-          bw = smooth01(this.blinkPhase / closeDur);
+          const u = this.blinkPhase / closeDur;
+          bw = u * u * (3 - 2 * u);
         } else if (this.blinkPhase < closeDur + holdDur) {
           bw = 1.0;
         } else if (this.blinkPhase < closeDur + holdDur + openDur) {
-          bw = 1.0 - smooth01((this.blinkPhase - closeDur - holdDur) / openDur);
+          const u = (this.blinkPhase - closeDur - holdDur) / openDur;
+          bw = 1 - u * u * (3 - 2 * u);
         } else {
           this.blinkPhase = 0;
           if (this.doubleBlinkQueued) {
@@ -2745,7 +3013,8 @@ export class HaerinCustom3DEngine {
       blinkL = bw;
       blinkR = bw;
     }
-    const blinkA = 1 - Math.exp(-26.0 * dt);
+    // A running blink is already a smooth curve: follow it exactly (extra smoothing clipped the closure)
+    const blinkA = this.blinkPhase > 0 ? 1 : 1 - Math.exp(-26.0 * dt);
     this.smoothBlinkL = THREE.MathUtils.lerp(this.smoothBlinkL, blinkL, blinkA);
     this.smoothBlinkR = THREE.MathUtils.lerp(this.smoothBlinkR, blinkR, blinkA);
 
