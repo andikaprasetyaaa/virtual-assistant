@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/rin-banner.gif" alt="Rin, the animated virtual assistant: blinking, talking with lip-sync and reacting to a headpat" width="100%">
+</p>
+
 # Telegram BotFather & 3D Video-Call Mini App Setup
 
 RIN connects seamlessly to Telegram so you can chat, talk via natural voice notes, receive proactive deadline & task breakdown reminders, and open the 3D video-call interface directly from Telegram.

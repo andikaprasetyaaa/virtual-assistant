@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/rin-banner.gif" alt="Rin, the animated virtual assistant: blinking, talking with lip-sync and reacting to a headpat" width="100%">
+</p>
+
 # Product Requirements Document (PRD) — RIN Agentic 3D Virtual Assistant
 
 > **Version**: 1.0.0  
