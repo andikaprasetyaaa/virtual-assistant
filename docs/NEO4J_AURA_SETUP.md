@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/rin-banner.gif" alt="Rin, the animated virtual assistant: blinking, talking with lip-sync and reacting to a headpat" width="100%">
+</p>
+
 # Neo4j AuraDB Knowledge Graph Setup & Multi-AI Chat Import Guide
 
 RIN can connect to **Neo4j AuraDB (Free Tier)** so that knowledge from all of your previous AI chats (**ChatGPT, Claude, Gemini, DeepSeek, Perplexity, Markdown/Obsidian notes, and generic JSON**) is extracted into unified entities and relationships — automatically linking concepts across AIs.

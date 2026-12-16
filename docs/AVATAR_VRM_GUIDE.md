@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/rin-banner.gif" alt="Rin, the animated virtual assistant: blinking, talking with lip-sync and reacting to a headpat" width="100%">
+</p>
+
 # RIN Stylized Anime Live2D 2.5D Studio & Natural Voice Architecture
 
 RIN runs a **Single-Mesh WebGL2 Live2D 2.5D Studio Engine** ([`HaerinCustom3DEngine.ts`](../frontend/src/avatar/HaerinCustom3DEngine.ts)) built in pure Three.js GLSL (**zero VRM/clay 3D dolls** and **zero multi-image cross-fade ghosting**), delivering crisp **cel-shaded digital anime illustration** fidelity paired with sub-second **Gemini Live** cloud audio (plus optional local **48 kHz studio-quality neural voice** via `mlx-community/VoxCPM2-8bit` on Apple Silicon MLX), automatically adapting to whichever language the user speaks or writes.

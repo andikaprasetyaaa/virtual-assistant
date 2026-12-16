@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/rin-banner.gif" alt="Rin, the animated virtual assistant: blinking, talking with lip-sync and reacting to a headpat" width="100%">
+</p>
+
 # Cloudflare Workers Static Assets & GitHub Actions CI/CD Guide
 
 RIN uses a clean hybrid Cloudflare deployment architecture:

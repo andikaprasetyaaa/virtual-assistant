@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/rin-banner.gif" alt="Rin, the animated virtual assistant: blinking, talking with lip-sync and reacting to a headpat" width="100%">
+</p>
+
 # RIN — Agentic Live2D Virtual Assistant
 
 A modular, Clean Architecture **agentic virtual assistant** inspired by [uezo/ChatdollKit](https://github.com/uezo/ChatdollKit), featuring an interactive **stylized anime portrait Live2D 2.5D WebGL2 video-call studio**, real-time sub-second **Gemini Live** & local **48 kHz MLX** natural voice, **Google ADK** multi-agent orchestration, **LangGraph** stateful workflows, long-term memory, extensible RAG knowledge base, proactive scheduling, automatic **multilingual adaptation** (responds in whatever language you use), and 24/7 **Telegram BotFather** integration.

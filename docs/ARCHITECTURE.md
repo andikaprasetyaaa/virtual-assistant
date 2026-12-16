@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/rin-banner.gif" alt="Rin, the animated virtual assistant: blinking, talking with lip-sync and reacting to a headpat" width="100%">
+</p>
+
 # System Architecture — RIN Agentic 3D Virtual Assistant
 
 This document specifies the **Clean Architecture (Hexagonal / Ports & Adapters)** blueprint for **RIN**, unifying **Google ADK**, **LangGraph**, **Natural Voice (Neural TTS/STT)**, **ChatdollKit-inspired 3D VRM Avatar Control**, **Proactive Scheduling**, and **Telegram Bot + Mini App**.
