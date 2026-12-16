@@ -57,3 +57,28 @@ Update `.env` on your Mac so Telegram `/call` launches your live Cloudflare URL:
 TELEGRAM_WEBAPP_URL=https://rin-virtual-assistant.roronoaandikaprasetya.workers.dev
 CORS_ORIGINS=http://localhost:5173,https://rin-virtual-assistant.roronoaandikaprasetya.workers.dev
 ```
+
+---
+
+## 4. AI Brain & Web Research Keys (Worker Secrets)
+
+The Worker chat brain answers in JSON and can run up to two research rounds per turn (`web_search` / `read_url`) before replying, with sources appended. Live voice calls get the same two tools as function calls.
+
+| Secret | Required? | What it enables |
+| --- | --- | --- |
+| `GOOGLE_API_KEY` | Yes (voice, STT, TTS, Live) | Primary chat brain (`CHAT_MODEL`), Gemini `url_context` page reading, and Google Search grounding when the key's project has grounding quota (Gemini 3+ grounding is not included in the free tier; with billing on, 5,000 searches/month are free, then $14 per 1,000) |
+| `DEEPSEEK_API_KEY` | Recommended | Cheap fallback brain (`deepseek-flash`) when Gemini is out of quota, server-side DeepSeek web search (no per-search fee, only tokens) and the DeepSeek Fetch API |
+| `TAVILY_API_KEY` | Optional | Extra web search provider (free plan: 1,000 credits/month, no card) |
+
+```bash
+cd frontend
+npx wrangler secret put DEEPSEEK_API_KEY   # paste the key from platform.deepseek.com (prepaid balance)
+npx wrangler secret put TAVILY_API_KEY     # optional, from app.tavily.com
+```
+
+Provider chains (a provider that answers with a quota/auth error is skipped for 15 minutes):
+- **Brain**: `CHAT_PROVIDER` var — `auto` (Gemini, then DeepSeek), `deepseek` (DeepSeek, then Gemini) or `gemini` (Gemini only). `DEEPSEEK_MODEL` defaults to `deepseek-flash`.
+- **web_search**: Gemini Google Search grounding -> DeepSeek web search -> Tavily -> Wikipedia (keyless fallback, encyclopedic only).
+- **read_url**: direct fetch (HTML -> text) -> Gemini `url_context` (also reads PDFs) -> DeepSeek Fetch API. Only public `http(s)` URLs are opened.
+
+Check what is active with `GET /api/v1/health` (`agents.brain_order`, `agents.web_search_providers`).

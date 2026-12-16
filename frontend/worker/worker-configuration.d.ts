@@ -18,6 +18,10 @@ interface __BaseEnv_Env {
 	NEO4J_USERNAME?: string;
 	NEO4J_PASSWORD?: string;
 	NEO4J_DATABASE?: string;
+	CHAT_PROVIDER?: string;
+	DEEPSEEK_MODEL?: string;
+	DEEPSEEK_API_KEY?: string;
+	TAVILY_API_KEY?: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
