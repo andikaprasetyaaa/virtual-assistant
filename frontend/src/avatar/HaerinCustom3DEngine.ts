@@ -350,6 +350,30 @@ function shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number {
   return d;
 }
 
+// Pose acting on the real 360° views
+const DANCE_BEAT_S = 0.55; // 8 beats = the 4.4 s dance
+const SHAKE_TURN_DEG = 6.5; // head-shake body twist: stays below the 0°↔22.5° dissolve (~7.9°)
+
+/**
+ * Hold-and-turn track starting at 0°: at each key's time, ease (over turnDur) to its angle.
+ * Holds land on real keyframes (0°, ±22.5°, ±45°), so the crossfaded in-between views only flash past.
+ */
+function turnTrack(t: number, keys: ReadonlyArray<readonly [number, number]>, turnDur: number): number {
+  let angle = 0;
+  for (const [start, target] of keys) {
+    if (t <= start) break;
+    angle += (target - angle) * smooth01((t - start) / turnDur);
+  }
+  return angle;
+}
+
+/** One soft hop per beat, 0..1 (sin², so take-off and landing have zero velocity). */
+function beatHop(t: number, beat: number, airFrac = 0.46): number {
+  if (t < 0) return 0;
+  const p = (t % beat) / beat / airFrac;
+  return p < 1 ? Math.pow(Math.sin(Math.PI * p), 2) : 0;
+}
+
 // Turntable feel
 const DRAG_DEG_PER_WIDTH = 250; // degrees per container width of horizontal drag
 const ORBIT_DRAG_OMEGA = 30; // rad/s: stiff follow under the pointer (smooths uneven pointer events)
@@ -391,6 +415,9 @@ const LIVE2D_VERTEX_SHADER = /* glsl */ `
   uniform float uArmSwayR;
   uniform float uShoulderLift;
   uniform float uFaceRigWeight;
+  uniform float uRigidLean;   // whole-figure rotation around the feet (rad, + = lean to viewer's left)
+  uniform float uRigidHop;    // whole-figure lift (scene units)
+  uniform float uRigidScale;  // whole-figure scale around the feet (lean toward the camera)
 
   varying vec2 vUv;
   varying float vDepth;
@@ -461,7 +488,10 @@ const LIVE2D_VERTEX_SHADER = /* glsl */ `
     float sR = sin(effRoll * headMask);
     vec2 rotated = vec2(pRel.x * cR - pRel.y * sR, pRel.x * sR + pRel.y * cR);
     pos.xy = mix(pos.xy, rotated + neckPivot, headMask);
-    pos.y += uHeadPitch * 0.024 * headMask;
+    // Nod (pitch < 0 = chin down): the head foreshortens around the neck and travels along it
+    float nodScale = 1.0 + clamp(uHeadPitch, -0.6, 0.6) * 0.075;
+    pos.y = mix(pos.y, neckPivot.y + (pos.y - neckPivot.y) * nodScale, headMask);
+    pos.y += uHeadPitch * 0.058 * headMask;
 
     // 3) Clean Rigid-Face 2.5D Parallax
     float relDepth = (depth - 0.50);
@@ -477,6 +507,18 @@ const LIVE2D_VERTEX_SHADER = /* glsl */ `
     float wave = sin(uTime * 2.0 + vImg * 8.5 + uv.x * 4.0) * 0.0038;
     pos.x += (uHairSwingX * 0.045 + wave) * hairMask;
     pos.y += (uHairBounceY * 0.020 + cos(uTime * 1.65 + uv.x * 5.0) * 0.0018) * hairMask;
+
+    // 5) Whole-figure acting (hop, lean, lean-in): rigid, so the drawing itself never smears.
+    // Lean-in scales around the shoulders (the face comes toward the camera instead of rising);
+    // the lean rocks the figure on its feet.
+    vec2 chestPivot = vec2((uFaceCx - 0.5) * 2.0 * uAspect, (0.5 - uShoulderV) * 2.0);
+    pos.xy = chestPivot + (pos.xy - chestPivot) * uRigidScale;
+    vec2 footPivot = vec2((uFaceCx - 0.5) * 2.0 * uAspect, -1.0);
+    vec2 fRel = pos.xy - footPivot;
+    float cF = cos(uRigidLean);
+    float sF = sin(uRigidLean);
+    pos.xy = footPivot + vec2(fRel.x * cF - fRel.y * sF, fRel.x * sF + fRel.y * cF);
+    pos.y += uRigidHop;
 
     gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
   }
@@ -618,11 +660,14 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
 
       float activeArcY = mix(min(curtainY, blinkArcY), targetArcY, smoothstep(0.45, 0.88, effBlink));
       float distArc = abs(aRel.y - activeArcY);
+      // A closed lid is not a flat patch: it darkens softly toward the lashes (lash shadow / liner)
+      float aboveLash = activeArcY - aRel.y;
+      lidSkin *= mix(vec3(0.85, 0.78, 0.78), vec3(1.0), smoothstep(-0.02, 0.58, aboveLash));
       float endTaper = 1.0 - smoothstep(0.58, 0.96, abs(aRel.x));
       float wingBoost = 1.0 + 0.22 * clamp(sideSign * aRel.x, 0.0, 1.0);
       float thick = mix(0.058, 0.082, happy) * (0.36 + 0.64 * endTaper) * wingBoost;
       float horizSpan = 1.0 - smoothstep(0.76, 0.98, abs(aRel.x));
-      float stroke = (1.0 - smoothstep(thick * 0.35, thick * 1.15, distArc)) * horizSpan;
+      float stroke = (1.0 - smoothstep(thick * 0.15, thick * 1.55, distArc)) * horizSpan;
       lashLine = clamp(stroke * smoothstep(0.24, 0.68, effBlink), 0.0, 1.0);
 
       float creaseOff = mix(-0.32, -0.24, happy);
@@ -719,7 +764,7 @@ const LIVE2D_FRAGMENT_SHADER = /* glsl */ `
       float creaseTotal = max(creaseL, creaseR);
       if (creaseTotal > 0.005) colF = mix(colF, vec3(0.56, 0.37, 0.35), creaseTotal);
       float lashTotal = max(lashL, lashR);
-      if (lashTotal > 0.005) colF = mix(colF, vec3(0.14, 0.09, 0.10), lashTotal * 0.92);
+      if (lashTotal > 0.005) colF = mix(colF, vec3(0.17, 0.11, 0.11), lashTotal * 0.86);
       if (mouthCavityMask > 0.005) colF = mix(colF, mouthCavityColor, mouthCavityMask);
       if (uBlush > 0.01) {
         vec2 chkL = vec2(uEyeL.x - uEyeL.z * 0.18, uEyeL.y + uEyeL.w * 2.55);
@@ -895,6 +940,15 @@ export class HaerinCustom3DEngine {
   private microGesture: AvatarAnimation = 'idle';
   private microGestureTimer = 0;
   private microGestureDuration = 1.4;
+  // Acting on the real 360° views + whole-figure (rigid) motion
+  private poseBaseAngleDeg = 0;
+  private poseStartAngleDeg = 0;
+  private poseSide = 1;
+  private smoothRigidLean = 0;
+  private smoothRigidScale = 1;
+  private rigidLeanVel = 0;
+  private lastRigidHop = 0;
+  private rigidHopVel = 0;
 
   // Autonomous Natural Human Motion Director
   private autoMotionKind:
@@ -1041,6 +1095,10 @@ export class HaerinCustom3DEngine {
         this.orbitAngleDeg = norm;
         this.targetOrbitDeg = norm;
       }
+    }
+    // Dev-only QA handle (stripped from production builds): lets a harness fire gestures and poses
+    if (import.meta.env.DEV) {
+      (window as unknown as { __rinAvatar?: HaerinCustom3DEngine }).__rinAvatar = this;
     }
 
     const width = Math.max(container.clientWidth, 1);
@@ -1692,6 +1750,9 @@ export class HaerinCustom3DEngine {
       uArmSwayL: { value: 0 },
       uArmSwayR: { value: 0 },
       uShoulderLift: { value: 0 },
+      uRigidLean: { value: 0 },
+      uRigidHop: { value: 0 },
+      uRigidScale: { value: 1 },
       uEyeL: { value: new THREE.Vector4(rig.eyeL.u, rig.eyeL.v, rig.eyeL.rx, rig.eyeL.ry) },
       uEyeR: { value: new THREE.Vector4(rig.eyeR.u, rig.eyeR.v, rig.eyeR.rx, rig.eyeR.ry) },
       uMouth: { value: new THREE.Vector4(rig.mouth.u, rig.mouth.v, rig.mouth.rx, rig.mouth.ry) },
@@ -1764,8 +1825,12 @@ export class HaerinCustom3DEngine {
       return;
     }
 
+    this.poseSide = Math.random() < 0.5 ? -1 : 1;
     if (pose === 'shoot' || pose === 'greeting' || pose === 'peace') {
       this.resetOrbitToFront();
+    } else if (pose === 'dance' || pose === 'model') {
+      // Acted on the real 360° views around the nearest front (blended in from wherever the turntable is)
+      this.beginTurnActing();
     }
 
     this.activePose = pose;
@@ -1818,9 +1883,56 @@ export class HaerinCustom3DEngine {
       this.playInteractivePose('peace', false);
       return;
     }
+    if (!this.activePose) this.poseSide = Math.random() < 0.5 ? -1 : 1;
+    if (anim === 'shake_head') this.beginTurnActing();
     this.microGesture = anim;
     this.microGestureTimer = 0;
     this.microGestureDuration = anim === 'shake_head' ? 1.4 : anim === 'nod' ? 1.2 : 1.65;
+  }
+
+  private beginTurnActing(): void {
+    this.poseStartAngleDeg = this.orbitAngleDeg;
+    this.poseBaseAngleDeg = Math.round(this.orbitAngleDeg / 360) * 360;
+    this.orbitMode = 'settle';
+  }
+
+  /** Poses that drive the turntable themselves (the pointer/wheel takes over by cancelling them). */
+  private isTurnActing(): boolean {
+    return (
+      this.activePose === 'dance' ||
+      this.activePose === 'model' ||
+      (!this.activePose && this.microGesture === 'shake_head')
+    );
+  }
+
+  private cancelTurnActing(): void {
+    if (this.activePose === 'spin' || this.activePose === 'dance' || this.activePose === 'model') {
+      this.activePose = null;
+      this.poseTimer = 0;
+      this.callbacks.onActivePoseChange?.(null);
+    }
+    if (this.microGesture === 'shake_head') this.microGesture = 'idle';
+  }
+
+  /** Turntable offset (deg from the acting front) for poses acted with the real 360° views, else null. */
+  private actingTurnDeg(): number | null {
+    const s = this.poseSide;
+    if (this.activePose === 'dance') {
+      const b = DANCE_BEAT_S;
+      return turnTrack(
+        this.poseTimer,
+        [[0.04, 22.5 * s], [2 * b, -22.5 * s], [4 * b, 22.5 * s], [6 * b, 0]],
+        0.26,
+      );
+    }
+    if (this.activePose === 'model') {
+      return turnTrack(this.poseTimer, [[0.12, 45 * s], [this.poseDuration - 0.95, 0]], 0.62);
+    }
+    if (!this.activePose && this.microGesture === 'shake_head') {
+      const gU = Math.min(1, this.microGestureTimer / this.microGestureDuration);
+      return Math.sin(gU * Math.PI * 4.0) * SHAKE_TURN_DEG * poseEnvelope(gU, 0.2, 0.25);
+    }
+    return null;
   }
 
   setCameraPreset(preset: CameraPreset, immediate = false): void {
@@ -1940,11 +2052,7 @@ export class HaerinCustom3DEngine {
     e.preventDefault();
 
     if (this.isDragging) return;
-    if (this.activePose === 'spin') {
-      this.activePose = null;
-      this.poseTimer = 0;
-      this.callbacks.onActivePoseChange?.(null);
-    }
+    this.cancelTurnActing();
     this.targetOrbitDeg += THREE.MathUtils.clamp(raw, -120, 120) * 0.24;
     this.orbitMode = 'wheel';
     this.lastWheelMs = performance.now();
@@ -1961,11 +2069,7 @@ export class HaerinCustom3DEngine {
     this.isDragging = true;
     this.dragLast = { x: e.clientX, y: e.clientY };
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
-    if (this.activePose === 'spin') {
-      this.activePose = null;
-      this.poseTimer = 0;
-      this.callbacks.onActivePoseChange?.(null);
-    }
+    this.cancelTurnActing();
     // Catch the turntable where it is right now, then follow the pointer
     this.targetOrbitDeg = this.orbitAngleDeg;
     this.orbitVelDeg *= 0.2;
@@ -2042,7 +2146,8 @@ export class HaerinCustom3DEngine {
       !this.isDragging &&
       this.orbitMode !== 'wheel' &&
       !this.demoMode &&
-      this.activePose !== 'spin'
+      this.activePose !== 'spin' &&
+      !this.isTurnActing()
     ) {
       const off = Math.abs(shortestAngleDeltaDeg(0, this.targetOrbitDeg));
       if (off > 10) {
@@ -2207,6 +2312,16 @@ export class HaerinCustom3DEngine {
       const pU = Math.min(1, this.poseTimer / this.poseDuration);
       this.orbitAngleDeg = this.spinBaseAngleDeg + smooth01(pU) * 360;
       this.targetOrbitDeg = this.orbitAngleDeg;
+    } else if (!this.isDragging && !this.demoMode) {
+      const turn = this.actingTurnDeg();
+      if (turn !== null) {
+        const since = this.activePose ? this.poseTimer : this.microGestureTimer;
+        const goal = this.poseBaseAngleDeg + turn;
+        const blendIn = smooth01(since / 0.3);
+        this.orbitAngleDeg = this.poseStartAngleDeg + (goal - this.poseStartAngleDeg) * blendIn;
+        this.targetOrbitDeg = this.orbitAngleDeg;
+        this.orbitVelDeg = 0;
+      }
     }
 
     const normDeg = ((this.orbitAngleDeg % 360) + 360) % 360;
@@ -2266,7 +2381,14 @@ export class HaerinCustom3DEngine {
     let eyeOpenTarget = pal.eyeOpen;
     let autoMouthOpen = pal.mouthAutoOpen;
     let autoMouthWidth = pal.mouthAutoWidth;
-    let happyEyesTarget = 0;
+    // ^^ eyes: kept for the ?demo=headpat QA view only (held painted lids read as a mask in motion)
+    const happyEyesTarget = 0;
+
+    // Whole-figure acting (rigid: hop / lean / lean toward the camera). A single drawing cannot move
+    // its arms, so gestures are acted with the body, the head, the face and the real 360° views instead.
+    let rigidLeanTarget = 0;
+    let rigidScaleTarget = 1;
+    let rigidHop = 0;
 
     // Autonomous micro-choreography when facing camera
     if (!this.activePose && !this.isDragging && !lip.isSpeaking && faceRigWeight > 0.5) {
@@ -2277,16 +2399,14 @@ export class HaerinCustom3DEngine {
         const side = this.autoMotionSide;
 
         if (this.autoMotionKind === 'welcome_greet') {
-          const waveSwing = Math.sin(aU * Math.PI * 3.0);
-          targetPitch -= Math.sin(Math.min(1, aU * 1.8) * Math.PI) * 0.13 * aEnv;
-          targetRoll += 0.05 * aEnv;
-          bodySway += 0.20 * aEnv;
-          targetArmLiftR += (0.66 + waveSwing * 0.20) * aEnv;
-          targetArmSwayR += waveSwing * 0.58 * aEnv;
-          targetArmLiftL += 0.14 * aEnv;
-          targetShoulderLift += 0.22 * aEnv;
-          smileTarget = Math.max(smileTarget, 0.72);
-          browUpTarget = Math.max(browUpTarget, 0.22);
+          // First hello on load: a small nod, then a tilted head and a little bounce
+          targetPitch -= Math.sin(Math.min(1, aU * 2.2) * Math.PI) * 0.34 * aEnv;
+          targetRoll += 0.09 * side * aEnv;
+          rigidLeanTarget += 0.016 * side * aEnv;
+          const hopT = this.autoMotionTimer - 0.9;
+          rigidHop = hopT > 0 && hopT < 0.5 ? beatHop(hopT, 0.5, 1.0) * 0.020 : 0;
+          smileTarget = Math.max(smileTarget, 0.78);
+          browUpTarget = Math.max(browUpTarget, 0.24);
         } else if (this.autoMotionKind === 'posture_shift') {
           bodySway += side * 0.30 * aEnv;
           targetRoll -= side * 0.032 * aEnv;
@@ -2380,19 +2500,29 @@ export class HaerinCustom3DEngine {
     let targetPoseCamX = 0;
     let targetPoseCamY = 0;
     let winkHoldTarget = 0;
+    // Pose-directed gaze (blended over the pointer / saccade gaze by poseGazeW)
+    let poseGazeX = 0;
+    let poseGazeY = 0;
+    let poseGazeW = 0;
 
     if (this.activePose) {
       const pU = Math.min(1, this.poseTimer / this.poseDuration);
       const env = poseEnvelope(pU, 0.20, 0.26);
       const localT = this.poseTimer;
+      const side = this.poseSide;
 
       if (this.activePose === 'headpat') {
-        const swayPhase = Math.sin(localT * 2.9);
-        targetRoll += (-0.05 + swayPhase * 0.038) * env;
-        targetPitch -= 0.11 * env;
-        bodySway += swayPhase * 0.24 * env;
-        bodyBounce += (0.07 + Math.sin(localT * 2.9) * 0.05) * env;
-        happyEyesTarget = pU > 0.10 && pU < 0.84 ? 1.0 : 0.0;
+        // Melts under the pat: chin down, eyes peeking up at the hand, blushing, swaying side to side.
+        // (Eyes stay open: the painted ^^ lids read as a mask when held for seconds.)
+        const swayPhase = Math.sin(localT * 3.4);
+        targetRoll += (-0.07 * side + swayPhase * 0.06) * env;
+        targetPitch -= 0.20 * env;
+        rigidLeanTarget += swayPhase * 0.022 * env;
+        rigidScaleTarget -= 0.012 * env;
+        bodyBounce += 0.05 * env;
+        poseGazeX = 0.10 * side;
+        poseGazeY = 0.62;
+        poseGazeW = env;
         smileTarget = 0.90;
         blushTarget = 0.56 * env;
         browSkepTarget = 0;
@@ -2400,59 +2530,62 @@ export class HaerinCustom3DEngine {
         browUpTarget = 0.20;
         autoMouthOpen = 0.0;
       } else if (this.activePose === 'greeting') {
-        const bowCurve = Math.sin(Math.min(1, pU * 2.1) * Math.PI);
-        const waveSwing = Math.sin(pU * Math.PI * 4.0);
-        targetPitch -= bowCurve * 0.18 * env;
-        targetRoll += (0.05 * Math.sin(pU * Math.PI * 2.0)) * env;
-        bodySway += Math.sin(pU * Math.PI * 2.0) * 0.30 * env;
-        bodyBounce += (0.10 - bowCurve * 0.08) * env;
-        targetArmLiftR += (0.72 + waveSwing * 0.16) * env;
-        targetArmSwayR += waveSwing * 0.62 * env;
-        smileTarget = 0.86;
+        // "Hai!": a little bow, two happy bounces, head tilted, bright eyes on you
+        const bow = localT < 0.75 ? Math.sin((localT / 0.75) * Math.PI) : 0;
+        targetPitch -= bow * 0.42;
+        rigidHop = localT > 0.80 && localT < 1.92 ? beatHop(localT - 0.80, 0.56) * 0.030 : 0;
+        const tiltEnv = poseEnvelope(Math.min(1, Math.max(0, (localT - 0.55) / 2.25)), 0.22, 0.30);
+        targetRoll += 0.11 * side * tiltEnv;
+        rigidLeanTarget += 0.022 * side * tiltEnv;
+        poseGazeW = env;
+        smileTarget = 0.90;
         eyeOpenTarget = 0.32;
         browUpTarget = 0.30;
-        blushTarget = Math.max(blushTarget, 0.20 * env);
+        blushTarget = Math.max(blushTarget, 0.26 * env);
         autoMouthOpen = 0.0;
       } else if (this.activePose === 'peace') {
-        const hop = Math.pow(Math.sin(pU * Math.PI * 2.0), 2);
-        targetRoll += (-0.068 + Math.sin(pU * Math.PI * 2.0) * 0.045) * env;
-        targetPitch += hop * 0.08 * env;
-        bodySway += Math.sin(pU * Math.PI * 2.0) * 0.26 * env;
-        bodyBounce += hop * 0.26 * env;
-        targetArmLiftL += (0.52 + hop * 0.20) * env;
-        targetArmLiftR += (0.52 + hop * 0.20) * env;
+        // Cheer ("yay!"): bouncing side to side, a hop on every lean
+        const cheer = Math.sin(localT * Math.PI * 2.0); // one side-to-side cycle per second
+        rigidLeanTarget += cheer * 0.040 * env;
+        rigidHop = beatHop(localT, 0.5) * 0.026 * env;
+        targetRoll += cheer * 0.07 * env;
+        targetPitch += 0.06 * env;
+        poseGazeW = env;
         smileTarget = 0.92;
         eyeOpenTarget = 0.34;
         browUpTarget = 0.34;
-        blushTarget = 0.28 * env;
+        blushTarget = 0.30 * env;
         autoMouthOpen = 0.0;
       } else if (this.activePose === 'model') {
+        // Turns to the real 45° view (see actingTurnDeg), chin up, weight on one hip
         const poise = poseEnvelope(pU, 0.26, 0.28);
-        targetYaw += 0.30 * poise;
-        targetRoll -= 0.06 * poise;
-        bodySway -= 0.24 * poise;
-        targetPoseCamX = 0.07 * poise;
+        targetRoll -= 0.07 * side * poise;
+        targetPitch += 0.08 * poise;
+        rigidLeanTarget -= 0.022 * side * poise;
+        targetPoseCamX = 0.05 * side * poise;
         smileTarget = Math.max(smileTarget, 0.66);
         browUpTarget = Math.max(browUpTarget, 0.20);
       } else if (this.activePose === 'dance') {
-        const beat = Math.sin(localT * 4.2);
-        const bounce = Math.pow(Math.sin(localT * 4.2), 2);
-        bodySway = beat * 0.68 * env;
-        targetRoll = beat * 0.07 * env;
-        targetYaw += beat * 0.16 * env;
-        targetPitch += (bounce - 0.35) * 0.10 * env;
-        bodyBounce = bounce * 0.30 * env;
+        // Bounce-turn routine on the real 360° views (see actingTurnDeg): a hop on every beat,
+        // the body rocking with the steps and the head bopping against them
+        const rock = Math.sin((localT * Math.PI) / DANCE_BEAT_S);
+        rigidHop = beatHop(localT, DANCE_BEAT_S) * 0.032 * env;
+        rigidLeanTarget += rock * 0.034 * env;
+        targetRoll -= rock * 0.09 * env;
+        targetPitch -= beatHop(localT, DANCE_BEAT_S) * 0.16 * env;
         smileTarget = 0.88;
         browUpTarget = 0.28;
         blushTarget = 0.24 * env;
         autoMouthOpen = 0.0;
       } else if (this.activePose === 'shoot') {
+        // Wink and lean in toward the camera
         const winkEnv = poseEnvelope(pU, 0.16, 0.24);
         winkHoldTarget = winkEnv;
-        targetRoll += 0.068 * env;
-        targetYaw -= 0.16 * env;
-        bodySway += 0.20 * env;
-        bodyBounce += 0.08 * env;
+        rigidHop = localT < 0.42 ? beatHop(localT, 0.42, 1.0) * 0.022 : 0;
+        targetRoll += 0.11 * side * env;
+        rigidLeanTarget -= 0.026 * side * env;
+        rigidScaleTarget += 0.035 * env;
+        targetPitch -= 0.06 * env;
         smileTarget = 0.88;
         browUpTarget = 0.26;
         blushTarget = 0.28 * env;
@@ -2494,21 +2627,50 @@ export class HaerinCustom3DEngine {
       eyeOpenTarget = Math.max(eyeOpenTarget, 0.25 + se * 0.14);
     }
 
+    let headShake = 0; // unsmoothed head-turn for the shake, on top of the smoothed yaw
     if (this.microGesture !== 'idle') {
       this.microGestureTimer += dt;
       const gU = Math.min(1, this.microGestureTimer / this.microGestureDuration);
       const env = poseEnvelope(gU, 0.20, 0.25);
       if (this.microGesture === 'nod') {
-        targetPitch -= Math.sin(gU * Math.PI * 3.0) * 0.30 * env;
+        targetPitch -= Math.max(0, Math.sin(gU * Math.PI * 3.0)) * 0.48 * env;
       } else if (this.microGesture === 'shake_head') {
-        targetYaw += Math.sin(gU * Math.PI * 4.0) * 0.34 * env;
+        // The body twist itself comes from the real views (actingTurnDeg); the head leads it a little
+        const shake = Math.sin(gU * Math.PI * 4.0);
+        headShake = shake * 0.95 * env;
+        targetRoll -= shake * 0.035 * env;
       } else if (this.microGesture === 'tilt') {
-        targetRoll += 0.08 * env;
+        targetRoll += 0.12 * this.poseSide * env;
+        rigidLeanTarget += 0.012 * this.poseSide * env;
       } else if (this.microGesture === 'lean_in') {
-        bodyBounce += 0.18 * env;
+        rigidScaleTarget += 0.04 * env;
+        targetPitch -= 0.10 * env;
+        smileTarget = Math.max(smileTarget, 0.70);
       }
       if (gU >= 1) this.microGesture = 'idle';
     }
+
+    // Whole figure: idle weight shifts and speech rocking lean the body a touch as well
+    rigidLeanTarget += bodySway * 0.018;
+    const rigidA = 1 - Math.exp(-9.0 * dt);
+    const prevRigidLean = this.smoothRigidLean;
+    this.smoothRigidLean = THREE.MathUtils.lerp(
+      this.smoothRigidLean,
+      THREE.MathUtils.clamp(rigidLeanTarget, -0.08, 0.08),
+      rigidA,
+    );
+    this.smoothRigidScale = THREE.MathUtils.lerp(
+      this.smoothRigidScale,
+      THREE.MathUtils.clamp(rigidScaleTarget, 0.95, 1.06),
+      rigidA,
+    );
+    this.rigidLeanVel = (this.smoothRigidLean - prevRigidLean) / Math.max(0.005, dt);
+    // Hops are authored curves; a very short smoothing only removes a pop if a pose is cut off mid-air
+    const hop = THREE.MathUtils.lerp(this.lastRigidHop, rigidHop, 1 - Math.exp(-30.0 * dt));
+    const hopVel = (hop - this.lastRigidHop) / Math.max(0.005, dt);
+    const hopAcc = THREE.MathUtils.clamp((hopVel - this.rigidHopVel) / Math.max(0.005, dt), -14, 14);
+    this.lastRigidHop = hop;
+    this.rigidHopVel = hopVel;
 
     const prevYaw = this.smoothYaw;
     const prevPitch = this.smoothPitch;
@@ -2532,9 +2694,17 @@ export class HaerinCustom3DEngine {
     const pitchVel = (this.smoothPitch - prevPitch) / Math.max(0.005, dt);
     const springK = 28.0;
     const springD = 6.4;
-    this.hairSwingVel += (-springK * this.hairSwingPos - springD * this.hairSwingVel - yawVel * 0.40 - this.smoothBodySway * 1.2) * dt;
+    // Hair trails the whole-figure lean and lags behind hops (and lands after them)
+    this.hairSwingVel +=
+      (-springK * this.hairSwingPos -
+        springD * this.hairSwingVel -
+        yawVel * 0.40 -
+        this.smoothBodySway * 1.2 +
+        this.rigidLeanVel * 26.0) *
+      dt;
     this.hairSwingPos = THREE.MathUtils.clamp(this.hairSwingPos + this.hairSwingVel * dt, -0.85, 0.85);
-    this.hairBounceVel += (-springK * this.hairBouncePos - springD * this.hairBounceVel - pitchVel * 0.28) * dt;
+    this.hairBounceVel +=
+      (-springK * this.hairBouncePos - springD * this.hairBounceVel - pitchVel * 0.28 - hopAcc * 1.6) * dt;
     this.hairBouncePos = THREE.MathUtils.clamp(this.hairBouncePos + this.hairBounceVel * dt, -0.85, 0.85);
 
     // Double-blinking & wink
@@ -2603,12 +2773,14 @@ export class HaerinCustom3DEngine {
     this.smoothEyeOpen = THREE.MathUtils.lerp(this.smoothEyeOpen, eyeOpenTarget, exprA);
     this.smoothHappyEyes = THREE.MathUtils.lerp(this.smoothHappyEyes, happyEyesTarget, happySnapA);
 
-    const gazeTargetX = this.isThinking
+    const lookGazeX = this.isThinking
       ? 0.50
       : this.activeEmotion === 'skeptical'
         ? 0.38
         : THREE.MathUtils.clamp(liveLookX * 0.82, -0.88, 0.88);
-    const gazeTargetY = this.isThinking ? 0.42 : THREE.MathUtils.clamp(liveLookY * 0.70, -0.78, 0.78);
+    const lookGazeY = this.isThinking ? 0.42 : THREE.MathUtils.clamp(liveLookY * 0.70, -0.78, 0.78);
+    const gazeTargetX = THREE.MathUtils.lerp(lookGazeX, poseGazeX, poseGazeW);
+    const gazeTargetY = THREE.MathUtils.lerp(lookGazeY, poseGazeY, poseGazeW);
     const gazeA = 1 - Math.exp(-12.0 * dt);
     this.smoothGazeX = THREE.MathUtils.lerp(this.smoothGazeX, gazeTargetX, gazeA);
     this.smoothGazeY = THREE.MathUtils.lerp(this.smoothGazeY, gazeTargetY, gazeA);
@@ -2677,7 +2849,7 @@ export class HaerinCustom3DEngine {
 
     u.uTime.value = t;
     u.uBreath.value = breathWave;
-    u.uHeadYaw.value = this.smoothYaw;
+    u.uHeadYaw.value = this.smoothYaw + headShake;
     u.uHeadPitch.value = this.smoothPitch;
     u.uHeadRoll.value = this.smoothRoll;
     u.uBodySway.value = this.smoothBodySway;
@@ -2689,6 +2861,9 @@ export class HaerinCustom3DEngine {
     u.uArmSwayL.value = this.smoothArmSwayL;
     u.uArmSwayR.value = this.smoothArmSwayR;
     u.uShoulderLift.value = this.smoothShoulderLift;
+    u.uRigidLean.value = this.smoothRigidLean;
+    u.uRigidHop.value = this.lastRigidHop;
+    u.uRigidScale.value = this.smoothRigidScale;
     (u.uGaze.value as THREE.Vector2).set(this.smoothGazeX, this.smoothGazeY);
     u.uBlinkL.value = this.smoothBlinkL;
     u.uBlinkR.value = this.smoothBlinkR;
