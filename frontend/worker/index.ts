@@ -2,8 +2,9 @@
  * RIN Cloudflare Worker — Full-Stack Edge API, Real-Time WebSocket Call Server,
  * Natural Haerin-Tuned Indonesian Voice Engine, D1 Persistence, and SPA Asset Server.
  */
-import { runAssistantTurn } from './assistant';
+import { assistantDeps, brainOrder, runAssistantTurn } from './assistant';
 import { asPriority, safeJsonArray, ticketDto } from './domain';
+import { searchProviders } from './research';
 import { asRecurrence, formatRecurrenceLabel, normalizeDays } from './recurrence';
 import {
   GeminiClient,
@@ -71,6 +72,12 @@ const BUILTIN_SKILLS = [
     name: 'haerin_neural_voice',
     category: 'voice',
     description: 'Suara neural Bahasa Indonesia lembut berlogat & bernada Haerin via Gemini 3.8 Audio.',
+    enabled: true,
+  },
+  {
+    name: 'web_research',
+    category: 'knowledge',
+    description: 'Web search info terbaru & baca link (Gemini → DeepSeek → Tavily → Wikipedia), jawaban disertai sumber.',
     enabled: true,
   },
 ];
@@ -174,17 +181,22 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const deps = assistantDeps(env, repo);
+    const brains = brainOrder(deps);
     return json({
       status: 'ok',
       assistant_name: assistantName,
       language: 'id',
       strictness: 'balanced',
       agents: {
-        framework: 'Cloudflare Edge + Gemini Orchestrator',
-        mode: env.GOOGLE_API_KEY ? 'live-edge' : 'offline-no-key',
+        framework: 'Cloudflare Edge + Gemini/DeepSeek Orchestrator',
+        mode: brains.length > 0 ? 'live-edge' : 'offline-no-key',
         model: chatModel,
+        brain_order: brains,
+        deepseek_model: deps.deepseek?.model ?? null,
+        web_search_providers: searchProviders(deps.research),
         root_agent: 'rin_edge_orchestrator',
-        sub_agents: ['ticketing_agent', 'critical_advisor', 'breakdown_planner', 'memory_rag_agent'],
+        sub_agents: ['ticketing_agent', 'critical_advisor', 'breakdown_planner', 'memory_rag_agent', 'web_research_agent'],
         memory_service: 'Cloudflare D1 SQLite',
       },
       voice: {
@@ -215,15 +227,13 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     const sessionId = (body.session_id || 'default').slice(0, 80);
     const message = (body.message || '').trim();
     if (!message) return json({ error: 'message is required' }, 400);
-    const gemini = getGemini(env);
-    if (!gemini) return json({ error: 'GOOGLE_API_KEY secret is not configured' }, 503);
+    const deps = assistantDeps(env, repo);
+    if (brainOrder(deps).length === 0) {
+      return json({ error: 'No AI key configured: set the GOOGLE_API_KEY or DEEPSEEK_API_KEY secret' }, 503);
+    }
 
     await repo.addMessage(sessionId, 'user', message);
-    const turn = await runAssistantTurn(
-      { repo, gemini, model: chatModel, name: assistantName, timezone },
-      sessionId,
-      message,
-    );
+    const turn = await runAssistantTurn(deps, sessionId, message);
     await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
 
     const audio = body.voice_enabled
@@ -670,6 +680,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
           description: 'Mesin suara neural Bahasa Indonesia bernada & berlogat lembut ala Haerin.',
           configured: Boolean(env.GOOGLE_API_KEY?.trim()),
         },
+        {
+          name: 'deepseek_flash_brain',
+          description: 'Otak cadangan murah (deepseek-flash) saat kuota Gemini habis + web search server-side gratis.',
+          configured: Boolean(env.DEEPSEEK_API_KEY?.trim()),
+        },
+        {
+          name: 'tavily_web_search',
+          description: 'Provider web search tambahan (opsional, 1.000 kredit gratis/bulan).',
+          configured: Boolean(env.TAVILY_API_KEY?.trim()),
+        },
       ],
     });
   }
@@ -792,9 +812,9 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
 
   const processUserTurn = async (userText: string, _voiceEnabled: boolean, _voiceOverride?: string | null) => {
     const gen = ++activeGeneration;
-    const gemini = getGemini(env);
-    if (!gemini) {
-      send({ type: 'error', message: 'GOOGLE_API_KEY belum terpasang di Cloudflare Worker.' });
+    const deps = assistantDeps(env, repo);
+    if (brainOrder(deps).length === 0) {
+      send({ type: 'error', message: 'Belum ada API key AI (GOOGLE_API_KEY / DEEPSEEK_API_KEY) di Cloudflare Worker.' });
       return;
     }
 
@@ -802,11 +822,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
     try {
       await repo.addMessage(sessionId, 'user', userText);
 
-      const turn = await runAssistantTurn(
-        { repo, gemini, model: chatModel, name: assistantName, timezone },
-        sessionId,
-        userText,
-      );
+      const turn = await runAssistantTurn(deps, sessionId, userText);
       if (gen !== activeGeneration) return; // Interrupted by barge-in
 
       await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);

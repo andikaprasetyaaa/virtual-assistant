@@ -4,7 +4,7 @@
  * slash commands (/start, /call, /tasks, /triage, /reminders, /memory),
  * shared D1 state with the Web Live2D App, and inline Telegram Mini App button.
  */
-import { runAssistantTurn } from './assistant';
+import { assistantDeps, brainOrder, runAssistantTurn } from './assistant';
 import { isActive, urgencyScore } from './domain';
 import { GeminiClient, bytesToBase64, haerinVoiceStyle, resolveVoice } from './gemini';
 import {
@@ -359,6 +359,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
         `Hai ${firstName}! Aku ${assistantName}, asisten virtual kamu — aktif 24/7 dan tersinkron langsung dengan Web Live2D.\n\n` +
         `Kamu bisa:\n` +
         `• Langsung chat atau kirim voice note untuk ngobrol, catat tugas, atau uji deadline\n` +
+        `• Minta cari info terbaru (mis. "cari kurs dolar hari ini") atau kirim link untuk diringkas\n` +
         `• /tasks — lihat daftar ticket & progress\n` +
         `• /triage — cek prioritas utama hari ini\n` +
         `• /reminders — lihat pengingat & alarm aktif\n` +
@@ -550,10 +551,11 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
     return;
   }
 
-  if (!gemini) {
+  const deps = assistantDeps(env, repo);
+  if (brainOrder(deps).length === 0) {
     await tgApi(token, 'sendMessage', {
       chat_id: chatId,
-      text: 'GOOGLE_API_KEY belum terkonfigurasi di Cloudflare Worker.',
+      text: 'Belum ada API key AI (GOOGLE_API_KEY / DEEPSEEK_API_KEY) di Cloudflare Worker.',
     });
     return;
   }
@@ -568,6 +570,13 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
   }
 
   if (incomingVoice) {
+    if (!gemini) {
+      await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: 'Voice note butuh GOOGLE_API_KEY (Gemini speech-to-text). Kirim pesan teks dulu ya.',
+      });
+      return;
+    }
     await tgApi(token, 'sendChatAction', { chat_id: chatId, action: 'record_voice' });
     const downloaded = await tgDownloadFile(token, incomingVoice.file_id);
     if (!downloaded) {
@@ -596,11 +605,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
   }
 
   await repo.addMessage(sessionId, 'user', userText);
-  const turn = await runAssistantTurn(
-    { repo, gemini, model: chatModel, name: assistantName, timezone },
-    sessionId,
-    userText,
-  );
+  const turn = await runAssistantTurn(deps, sessionId, userText);
   await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
 
   const prefix = incomingVoice ? `Kamu: "${userText}"\n\n` : '';
@@ -615,7 +620,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
     reply_markup: turn.created_ticket_ids.length > 0 ? webAppReplyMarkup(origin) : undefined,
   });
 
-  if (replyWithVoice && turn.spoken_text) {
+  if (replyWithVoice && turn.spoken_text && gemini) {
     try {
       const voice = resolveVoice(defaultVoice, 'Leda');
       const wav = await gemini.synthesize(ttsModel, turn.spoken_text.slice(0, 650), voice, haerinVoiceStyle(turn.emotion));

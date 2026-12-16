@@ -28,6 +28,60 @@ import { TicketsPanel } from './TicketsPanel';
 
 type TabId = 'chat' | 'tickets' | 'reminders' | 'brain' | 'orchestrator';
 
+const URL_SPLIT = /(https?:\/\/[^\s<>"'`]+)/g;
+
+function shortUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const path = u.pathname.length > 1 ? u.pathname : '';
+    return `${u.hostname.replace(/^www\./, '')}${path.length > 28 ? `${path.slice(0, 28)}…` : path}`;
+  } catch {
+    return raw;
+  }
+}
+
+/** Split sentence punctuation (and unbalanced closing brackets) that directly follows a URL. */
+function splitTrailing(raw: string): [string, string] {
+  let href = raw;
+  let tail = '';
+  const count = (s: string, ch: string) => s.split(ch).length - 1;
+  while (href.length > 0) {
+    const ch = href[href.length - 1];
+    const unbalanced =
+      (ch === ')' && count(href, '(') < count(href, ')')) || (ch === ']' && count(href, '[') < count(href, ']'));
+    if (!'.,;:!?'.includes(ch) && !unbalanced) break;
+    tail = ch + tail;
+    href = href.slice(0, -1);
+  }
+  return [href, tail];
+}
+
+/** Chat text with http(s) links made clickable (e.g. the "Sumber:" list after a web search). */
+function LinkifiedText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(URL_SPLIT).map((part, i) => {
+        if (i % 2 === 0) return <React.Fragment key={i}>{part}</React.Fragment>;
+        const [href, tail] = splitTrailing(part);
+        return (
+          <React.Fragment key={i}>
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={href}
+              className="break-all text-pink-300 underline decoration-pink-300/40 underline-offset-2 hover:text-pink-200"
+            >
+              {shortUrl(href)}
+            </a>
+            {tail}
+          </React.Fragment>
+        );
+      })}
+    </>
+  );
+}
+
 interface CockpitDrawerProps {
   open: boolean;
   onClose: () => void;
@@ -202,7 +256,7 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
                             : 'border border-white/10 bg-white/[0.05] text-zinc-100'
                       }`}
                     >
-                      {m.content}
+                      <LinkifiedText text={m.content} />
 
                       {/* Critical Pushback Structured Callout */}
                       {m.critique && m.critique.should_pushback && (

@@ -27,9 +27,15 @@
     "CHAT_MODEL": "gemini-3.1-flash-lite",
     "TTS_MODEL": "gemini-3.8-flash-tts",
     "TTS_DEFAULT_VOICE": "Leda",
-    "WEBAPP_ORIGIN": "https://rin-virtual-assistant.roronoaandikaprasetya.workers.dev"
+    "WEBAPP_ORIGIN": "https://rin-virtual-assistant.roronoaandikaprasetya.workers.dev",
+    // Chat brain order: "auto" = Gemini first, DeepSeek fallback (when DEEPSEEK_API_KEY is set);
+    // "deepseek" = DeepSeek first, Gemini fallback; "gemini" = Gemini only.
+    "CHAT_PROVIDER": "auto",
+    "DEEPSEEK_MODEL": "deepseek-flash"
   },
   // Secret values never live in this file — set them via `wrangler secret put <NAME>`.
+  // Optional secrets: DEEPSEEK_API_KEY (fallback brain + free server-side web search),
+  // TAVILY_API_KEY (extra web search provider, 1,000 free credits/month).
   "secrets": {
     "required": ["GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS", "TELEGRAM_WEBHOOK_SECRET"]
   },
