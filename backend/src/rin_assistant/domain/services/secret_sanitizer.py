@@ -20,6 +20,13 @@ _SECRET_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), _REDACTED),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), _REDACTED),
     (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), _REDACTED),
+    # Groq / Hugging Face / GitLab / xAI / Stripe keys and Telegram bot tokens
+    (re.compile(r"\bgsk_[A-Za-z0-9]{20,}\b"), _REDACTED),
+    (re.compile(r"\bhf_[A-Za-z0-9]{30,}\b"), _REDACTED),
+    (re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b"), _REDACTED),
+    (re.compile(r"\bxai-[A-Za-z0-9]{20,}\b"), _REDACTED),
+    (re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b"), _REDACTED),
+    (re.compile(r"\b\d{8,10}:AA[A-Za-z0-9_-]{30,}\b"), _REDACTED),
     # Bearer JWTs / raw JWTs
     (re.compile(r"\bBearer\s+eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b", re.IGNORECASE), f"Bearer {_REDACTED}"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), _REDACTED),

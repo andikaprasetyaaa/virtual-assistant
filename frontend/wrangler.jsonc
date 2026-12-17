@@ -13,6 +13,9 @@
     // API + WebSocket routes run on the Worker; everything else is served as static SPA assets.
     "run_worker_first": ["/api/*", "/ws/*"]
   },
+  // Workers AI: embeds search queries with @cf/baai/bge-m3, the same model the backend uses
+  // (locally) to embed Andika's past AI chats into Neo4j AuraDB.
+  "ai": { "binding": "AI" },
   "d1_databases": [
     {
       "binding": "DB",
@@ -35,7 +38,9 @@
   },
   // Secret values never live in this file — set them via `wrangler secret put <NAME>`.
   // Optional secrets: DEEPSEEK_API_KEY (fallback brain + free server-side web search),
-  // TAVILY_API_KEY (extra web search provider, 1,000 free credits/month).
+  // TAVILY_API_KEY (extra web search provider, 1,000 free credits/month),
+  // RIN_ACCESS_KEY (owner key that unlocks Rin's private chat memory from AuraDB; without it the
+  // memory stays locked), NEO4J_URI / NEO4J_USERNAME / NEO4J_PASSWORD / NEO4J_DATABASE.
   "secrets": {
     "required": ["GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS", "TELEGRAM_WEBHOOK_SECRET"]
   },

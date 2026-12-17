@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { BookOpen, Brain, ExternalLink, Network, Plus, Search, Trash2 } from 'lucide-react';
+import { BookOpen, Brain, ExternalLink, MessagesSquare, Network, Plus, Search, Trash2 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
+import { PastChatsPanel } from './PastChatsPanel';
 import type { KnowledgeDoc, KnowledgeSearchHit, MemoryItem } from '../types/assistant';
 
 interface BrainPanelProps {
@@ -10,7 +11,7 @@ interface BrainPanelProps {
 }
 
 export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefresh }) => {
-  const [subTab, setSubTab] = useState<'memory' | 'knowledge'>('memory');
+  const [subTab, setSubTab] = useState<'memory' | 'knowledge' | 'chats'>('memory');
   const [memContent, setMemContent] = useState('');
   const [memCategory, setMemCategory] = useState('preference');
 
@@ -55,7 +56,7 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
 
   return (
     <div className="flex h-full flex-col gap-3">
-      <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-white/5 p-1">
+      <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-white/5 p-1">
         <button
           type="button"
           onClick={() => setSubTab('memory')}
@@ -76,6 +77,16 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
           <BookOpen className="h-3.5 w-3.5" />
           Knowledge RAG ({docs.length})
         </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('chats')}
+          className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-medium transition cursor-pointer ${
+            subTab === 'chats' ? 'bg-white text-zinc-950' : 'text-zinc-300 hover:text-white'
+          }`}
+        >
+          <MessagesSquare className="h-3.5 w-3.5" />
+          Chat AI
+        </button>
       </div>
 
       <a
@@ -89,7 +100,9 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
         <ExternalLink className="h-3 w-3 text-zinc-400" />
       </a>
 
-      {subTab === 'memory' ? (
+      {subTab === 'chats' ? (
+        <PastChatsPanel />
+      ) : subTab === 'memory' ? (
         <>
           <form onSubmit={handleAddMemory} className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.03] p-3">
             <input

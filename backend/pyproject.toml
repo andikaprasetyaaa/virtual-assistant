@@ -31,8 +31,14 @@ dependencies = [
 
 [project.scripts]
 rin-import-chats = "rin_assistant.interfaces.cli.import_chats:main"
+rin-embed-knowledge = "rin_assistant.interfaces.cli.embed_knowledge:main"
 
 [project.optional-dependencies]
+# Local embeddings for semantic memory (BAAI/bge-m3 on Apple GPU / CUDA / CPU): no cloud API.
+embed = [
+    "sentence-transformers>=5.0",
+    "torch>=2.6",
+]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",

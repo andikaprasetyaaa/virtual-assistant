@@ -8,7 +8,7 @@ import io
 import json
 import re
 import zipfile
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -514,6 +514,171 @@ def _parse_markdown_or_text(filename: str, text: str, source_ai: AISource) -> li
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Google Takeout "My Activity" HTML (Gemini Apps), any account language
+# ---------------------------------------------------------------------------
+
+_GEMINI_ACTIVITY_PRODUCTS = frozenset({"gemini apps", "aplikasi gemini", "bard"})
+_ACTIVITY_PROMPT_PREFIXES = ("Meminta ", "Prompted ", "Asked ", "Bertanya ")
+_ACTIVITY_BODY_MARK = 'mdl-typography--body-1">'
+_ACTIVITY_RIGHT_CELL = "mdl-typography--body-1 mdl-typography--text-right"
+_ACTIVITY_HEADER_RE = re.compile(r'class="mdl-typography--title">(.*?)<br', re.DOTALL)
+_GEMINI_APP_LINK_RE = re.compile(r"https://gemini\.google\.com/app/([0-9A-Za-z_-]+)")
+_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "mei": 5, "may": 5, "jun": 6, "jul": 7,
+    "agu": 8, "agt": 8, "aug": 8, "sep": 9, "okt": 10, "oct": 10, "nov": 11, "des": 12, "dec": 12,
+}
+_TZ_OFFSETS = {"WIB": 7, "WITA": 8, "WIT": 9, "UTC": 0, "GMT": 0, "SGT": 8, "PST": -8, "PDT": -7}
+# "16 Des 2026, 09.58.15 WITA"
+_ACTIVITY_DATE_ID_RE = re.compile(
+    r"<br>\s*(\d{1,2}) ([A-Za-z]{3})\.? (\d{4}), (\d{1,2})[.:](\d{2})[.:](\d{2}) ([A-Z]{2,5})\s*<br>"
+)
+# "Dec 16, 2026, 9:58:15 AM WITA"
+_ACTIVITY_DATE_EN_RE = re.compile(
+    r"<br>\s*([A-Za-z]{3})\.? (\d{1,2}), (\d{4}), (\d{1,2}):(\d{2}):(\d{2})\s*([AP]M) ([A-Z]{2,5})\s*<br>"
+)
+
+
+def _html_to_text(raw: str) -> str:
+    """HTML answer → plain text that keeps paragraphs, list items and table cells apart."""
+    text = re.sub(r"(?i)<br\s*/?>", "\n", raw)
+    text = re.sub(r"(?i)</t[dh]>", " | ", text)
+    text = re.sub(r"(?i)<li[^>]*>", "\n- ", text)
+    text = re.sub(r"(?i)</(?:p|div|h[1-6]|tr|pre|blockquote|table|ul|ol)>", "\n", text)
+    text = _HTML_TAG_RE.sub("", text)
+    text = html.unescape(text).replace("\xa0", " ")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _activity_timestamp(body: str) -> tuple[datetime | None, int, int] | None:
+    """Finds the entry's date line. Returns ``(timestamp, start, end)`` of that line in ``body``."""
+    m = _ACTIVITY_DATE_ID_RE.search(body)
+    if m:
+        day, mon, year, hh, mm, ss, tz = m.groups()
+        hour = int(hh)
+    else:
+        m = _ACTIVITY_DATE_EN_RE.search(body)
+        if not m:
+            return None
+        mon, day, year, hh, mm, ss, ampm, tz = m.groups()
+        hour = int(hh) % 12 + (12 if ampm == "PM" else 0)
+    month = _MONTHS.get(mon.lower())
+    ts: datetime | None = None
+    if month:
+        offset = timezone(timedelta(hours=_TZ_OFFSETS.get(tz, 0)))
+        try:
+            ts = datetime(int(year), month, int(day), hour, int(mm), int(ss), tzinfo=offset).astimezone(UTC)
+        except ValueError:
+            ts = None
+    return ts, m.start(), m.end()
+
+
+def looks_like_gemini_activity_html(text: str) -> bool:
+    head = text[:200_000]
+    return "outer-cell" in head and any(
+        _html_to_text(h).lower() in _GEMINI_ACTIVITY_PRODUCTS for h in _ACTIVITY_HEADER_RE.findall(head)[:5]
+    )
+
+
+def _title_from_prompt(prompt: str) -> str:
+    """Takeout keeps no chat titles: use the first meaningful line of the opening prompt."""
+    for line in prompt.splitlines():
+        line = line.strip().lstrip("-*#>• ").strip()
+        if len(line) >= 12:
+            return line[:80]
+    flat = re.sub(r"\s+", " ", prompt).strip()
+    return flat[:80] or "Gemini Chat"
+
+
+def _parse_gemini_activity_html(text: str) -> list[NormalizedConversation]:
+    """Google Takeout → My Activity → Gemini Apps (``MyActivity.html`` / ``AktivitasSaya.html``).
+
+    Each entry holds one prompt and Gemini's answer, newest first. Entries are grouped back into
+    conversations by their ``gemini.google.com/app/<id>`` link. Entries that are not prompts
+    (deleted prompts, created canvases, other Google products) are skipped.
+    """
+    turns: dict[str, list[tuple[datetime | None, str, str]]] = {}
+    for cell in text.split('<div class="outer-cell')[1:]:
+        header = _ACTIVITY_HEADER_RE.search(cell)
+        if not header or _html_to_text(header.group(1)).lower() not in _GEMINI_ACTIVITY_PRODUCTS:
+            continue
+        start = cell.find(_ACTIVITY_BODY_MARK)
+        if start == -1:
+            continue
+        start += len(_ACTIVITY_BODY_MARK)
+        end = cell.find(_ACTIVITY_RIGHT_CELL, start)
+        body = cell[start : end if end != -1 else len(cell)]
+        body = body[: body.rfind("</div>")] if "</div>" in body else body
+        found = _activity_timestamp(body)
+        if not found:
+            continue
+        ts, date_start, date_end = found
+        prompt = _html_to_text(body[:date_start])
+        prefix = next((p for p in _ACTIVITY_PROMPT_PREFIXES if prompt.startswith(p)), None)
+        if prefix is None:
+            continue
+        prompt = prompt[len(prefix) :].strip()
+        answer = _html_to_text(body[date_end:])
+        if not prompt:
+            continue
+        link = _GEMINI_APP_LINK_RE.search(cell)
+        key = link.group(1) if link else "solo-" + hashlib.sha256(f"{prompt}:{ts}".encode()).hexdigest()[:16]
+        turns.setdefault(key, []).append((ts, prompt, answer))
+
+    epoch = datetime.min.replace(tzinfo=UTC)
+    convs: list[NormalizedConversation] = []
+    for key, items in turns.items():
+        items.sort(key=lambda t: t[0] or epoch)
+        messages: list[NormalizedMessage] = []
+        for ts, prompt, answer in items:
+            messages.append(NormalizedMessage(role="user", content=prompt, timestamp=ts))
+            if answer:
+                messages.append(NormalizedMessage(role="assistant", content=answer, timestamp=ts))
+        stamps = [t[0] for t in items if t[0]]
+        convs.append(
+            NormalizedConversation(
+                source_ai=AISource.GEMINI,
+                external_id=key,
+                title=_title_from_prompt(items[0][1]),
+                messages=messages,
+                created_at=min(stamps) if stamps else None,
+                updated_at=max(stamps) if stamps else None,
+            )
+        )
+    return convs
+
+
+def _parse_chatgpt_memory_summaries(items: list[dict[str, Any]]) -> list[NormalizedConversation]:
+    """ChatGPT ``conversation_summaries.json``: ``[{"<id>": "{\\"memory\\": \\"...\\"}"}]``."""
+    convs: list[NormalizedConversation] = []
+    for item in items:
+        for key, raw in item.items():
+            try:
+                memory = str(json.loads(raw).get("memory") or "").strip()
+            except (json.JSONDecodeError, AttributeError):
+                continue
+            if memory:
+                convs.append(
+                    NormalizedConversation(
+                        source_ai=AISource.CHATGPT,
+                        external_id=f"memory:{key}",
+                        title="ChatGPT Memory: ringkasan percakapan Andika",
+                        messages=[NormalizedMessage(role="system", content=memory)],
+                        metadata={"single_doc": True, "data_kind": "chatgpt_memory"},
+                    )
+                )
+    return convs
+
+
+def _looks_like_chatgpt_memory_summaries(items: list[dict[str, Any]]) -> bool:
+    return bool(items) and all(
+        len(i) == 1 and isinstance(v := next(iter(i.values())), str) and v.lstrip().startswith('{"memory"')
+        for i in items
+    )
+
+
 def parse_export_bytes(
     filename: str,
     data: bytes,
@@ -533,7 +698,7 @@ def parse_export_bytes(
                 base = Path(inner_name).name
                 if inner_name.startswith("__MACOSX/") or base.startswith("."):
                     continue
-                if not any(inner_name.lower().endswith(ext) for ext in (".json", ".md", ".txt")):
+                if not any(inner_name.lower().endswith(ext) for ext in (".json", ".md", ".txt", ".html")):
                     continue
                 raw_inner = zf.read(info)
                 conversations.extend(parse_export_bytes(inner_name, raw_inner, source_hint=source_hint))
@@ -542,6 +707,10 @@ def parse_export_bytes(
     text = data.decode("utf-8", errors="ignore").strip()
     if not text:
         return []
+
+    if lower_name.endswith((".html", ".htm")):
+        # Only Google Takeout Gemini activity; any other HTML page is not a chat export.
+        return _parse_gemini_activity_html(text) if looks_like_gemini_activity_html(text) else []
 
     if lower_name.endswith((".md", ".markdown", ".txt")) and not text.lstrip().startswith(("{", "[")):
         return _parse_markdown_or_text(filename, text, explicit_source or AISource.MARKDOWN)
@@ -554,6 +723,9 @@ def parse_export_bytes(
     # Explicit source hint wins if provided
     if explicit_source == AISource.CHATGPT:
         items = parsed if isinstance(parsed, list) else parsed.get("conversations", [parsed])
+        dict_items = [i for i in items if isinstance(i, dict)]
+        if _looks_like_chatgpt_memory_summaries(dict_items):
+            return _parse_chatgpt_memory_summaries(dict_items)
         convs = _parse_chatgpt_items([i for i in items if isinstance(i, dict)])
         return convs or _parse_generic_json(parsed, AISource.CHATGPT, filename)
 
@@ -571,6 +743,8 @@ def parse_export_bytes(
         dict_items = [i for i in parsed if isinstance(i, dict)]
         if _looks_like_claude_users_pii(dict_items):
             return []
+        if _looks_like_chatgpt_memory_summaries(dict_items):
+            return _parse_chatgpt_memory_summaries(dict_items)
         if any("mapping" in i for i in dict_items):
             return _parse_chatgpt_items(dict_items)
         if any("chat_messages" in i for i in dict_items):
@@ -607,6 +781,10 @@ def parse_export_bytes(
     return []
 
 
+# Files that ship inside exports but hold no knowledge (e.g. ChatGPT's license notices).
+_NOT_KNOWLEDGE_FILES = frozenset({"third_party_notices.txt"})
+
+
 def parse_export_path(path: Path, source_hint: str = "auto") -> list[NormalizedConversation]:
     """Parses a local file (`.zip`, `.json`, `.md`, `.txt`) or directory recursively."""
     if not path.exists():
@@ -619,7 +797,9 @@ def parse_export_path(path: Path, source_hint: str = "auto") -> list[NormalizedC
     for file_path in sorted(path.rglob("*")):
         if not file_path.is_file() or file_path.name.startswith("."):
             continue
-        if file_path.suffix.lower() not in {".zip", ".json", ".md", ".markdown", ".txt"}:
+        if file_path.name.lower() in _NOT_KNOWLEDGE_FILES:
+            continue
+        if file_path.suffix.lower() not in {".zip", ".json", ".md", ".markdown", ".txt", ".html", ".htm"}:
             continue
         conversations.extend(
             parse_export_bytes(file_path.name, file_path.read_bytes(), source_hint=source_hint)

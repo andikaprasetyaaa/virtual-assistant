@@ -69,6 +69,21 @@ export interface EdgeGraphEdge {
   confidence: number;
 }
 
+/** One passage of a past AI chat, found by vector similarity (see worker/memory.ts). */
+export interface MemoryChunkHit {
+  chunk_key: string;
+  conv_key: string;
+  title: string;
+  source_ai: string;
+  chunk_index: number;
+  text: string;
+  started_at: string | null;
+  score: number;
+}
+
+/** Vector index over :Chunk embeddings, created by the backend's `embed_knowledge` CLI. */
+export const CHUNK_VECTOR_INDEX = 'rin_chunk_embedding';
+
 export interface EdgeGraphStats {
   connected: boolean;
   backend: string;
@@ -76,6 +91,8 @@ export interface EdgeGraphStats {
   relation_count: number;
   conversation_count: number;
   multi_ai_entity_count: number;
+  chunk_count: number;
+  embedded_conversation_count: number;
   sources: Record<string, number>;
   entity_types: Record<string, number>;
   error?: string;
@@ -161,7 +178,11 @@ export class Neo4jEdgeClient {
           OPTIONAL MATCH (c:Conversation)
           WITH entities, multi_ai, count(c) AS conversations
           OPTIONAL MATCH (:Entity)-[r]->(:Entity)
-          RETURN entities, multi_ai, conversations, count(r) AS relations
+          WITH entities, multi_ai, conversations, count(r) AS relations
+          OPTIONAL MATCH (k:Chunk)
+          WITH entities, multi_ai, conversations, relations, count(k) AS chunks
+          OPTIONAL MATCH (ec:Conversation) WHERE ec.chunk_count > 0
+          RETURN entities, multi_ai, conversations, relations, chunks, count(ec) AS embedded
           `,
         ),
         this.run(
@@ -195,6 +216,8 @@ export class Neo4jEdgeClient {
         relation_count: Number(c.relations ?? 0),
         conversation_count: Number(c.conversations ?? 0),
         multi_ai_entity_count: Number(c.multi_ai ?? 0),
+        chunk_count: Number(c.chunks ?? 0),
+        embedded_conversation_count: Number(c.embedded ?? 0),
         sources,
         entity_types: entityTypes,
       };
@@ -206,6 +229,8 @@ export class Neo4jEdgeClient {
         relation_count: 0,
         conversation_count: 0,
         multi_ai_entity_count: 0,
+        chunk_count: 0,
+        embedded_conversation_count: 0,
         sources: {},
         entity_types: {},
         error: err instanceof Error ? err.message : String(err),
@@ -281,6 +306,50 @@ export class Neo4jEdgeClient {
     }
 
     return { nodes, edges };
+  }
+
+  /**
+   * Nearest chat passages to `vector` (cosine). Keeps at most `maxPerConversation` passages per
+   * conversation so one long chat cannot fill every slot.
+   */
+  async searchChunks(
+    vector: number[],
+    opts: { sourceAi?: string | null; limit?: number; maxPerConversation?: number } = {},
+  ): Promise<MemoryChunkHit[]> {
+    const limit = Math.max(1, Math.min(20, opts.limit ?? 6));
+    const perConv = Math.max(1, opts.maxPerConversation ?? 2);
+    const rows = await this.run(
+      `
+      CALL db.index.vector.queryNodes('${CHUNK_VECTOR_INDEX}', $top_k, [x IN $vec | toFloat(x)])
+      YIELD node AS k, score
+      WHERE $source_ai IS NULL OR k.source_ai = $source_ai
+      RETURN k.chunk_key AS chunk_key, k.conv_key AS conv_key, k.title AS title,
+             k.source_ai AS source_ai, k.idx AS idx, k.text AS text,
+             toString(k.started_at) AS started_at, score
+      ORDER BY score DESC
+      `,
+      { top_k: Math.min(120, limit * 6), vec: vector, source_ai: opts.sourceAi?.trim().toLowerCase() || null },
+    );
+    const seen = new Map<string, number>();
+    const hits: MemoryChunkHit[] = [];
+    for (const r of rows) {
+      const conv = String(r.conv_key ?? '');
+      const n = seen.get(conv) ?? 0;
+      if (n >= perConv) continue;
+      seen.set(conv, n + 1);
+      hits.push({
+        chunk_key: String(r.chunk_key ?? ''),
+        conv_key: conv,
+        title: String(r.title ?? ''),
+        source_ai: String(r.source_ai ?? ''),
+        chunk_index: Number(r.idx ?? 0),
+        text: String(r.text ?? ''),
+        started_at: r.started_at ? String(r.started_at) : null,
+        score: Math.round(Number(r.score ?? 0) * 1000) / 1000,
+      });
+      if (hits.length >= limit) break;
+    }
+    return hits;
   }
 
   async search(query: string, opts: { sourceAi?: string | null; limit?: number } = {}) {

@@ -325,6 +325,46 @@ class GraphStats:
     conversation_count: int = 0
     sources: dict[str, int] = field(default_factory=dict)
     entity_types: dict[str, int] = field(default_factory=dict)
+    chunk_count: int = 0
+    embedded_conversation_count: int = 0
+
+
+@dataclass(slots=True)
+class KnowledgeChunk:
+    """A passage of one conversation, sized for embedding and semantic retrieval."""
+
+    index: int
+    text: str
+    started_at: datetime | None = None
+
+
+@dataclass(slots=True)
+class KnowledgeChunkHit:
+    """Semantic search result: one passage of a past AI conversation."""
+
+    chunk_key: str
+    conv_key: str
+    conversation_title: str
+    source_ai: str
+    chunk_index: int
+    text: str
+    score: float
+    started_at: str | None = None
+
+
+@dataclass(slots=True)
+class EmbeddingBatchReport:
+    """Summary of a knowledge embedding run (chunk + embed + store)."""
+
+    total_conversations: int
+    embedded_conversations: int
+    skipped_duplicates: int
+    skipped_trivial: int
+    failed_conversations: int
+    chunks_written: int
+    embedding_model: str
+    dry_run: bool = False
+    errors: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

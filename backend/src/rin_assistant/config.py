@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     graph_extraction_model: str = Field(default="")
     graph_embedding_model: str = Field(default="gemini-embedding-001")
     graph_embedding_dim: int = Field(default=768, ge=64, le=3072)
+    # Semantic memory: chat passages embedded locally (no cloud API). The Worker embeds queries
+    # with the same model on Workers AI (@cf/baai/bge-m3), so keep the two in step.
+    knowledge_embedding_model: str = Field(default="BAAI/bge-m3")
+    knowledge_embedding_dim: int = Field(default=1024, ge=64, le=4096)
+    knowledge_embedding_device: str = Field(default="auto")  # auto | mps | cuda | cpu
 
     # API Server
     api_host: str = Field(default="0.0.0.0")

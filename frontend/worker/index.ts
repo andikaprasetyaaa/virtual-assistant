@@ -29,12 +29,21 @@ import {
   verifyTelegramSecret,
 } from './telegram';
 import { handleLiveVoiceWebSocket } from './live';
+import {
+  MEMORY_EMBED_MODEL,
+  clearOwnerCookie,
+  isOwnerRequest,
+  isValidOwnerKey,
+  memoryConfigured,
+  ownerCookie,
+  searchMemory,
+} from './memory';
 import { Neo4jEdgeClient, ONTOLOGY_SCHEMA } from './neo4j';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Rin-Key',
 };
 
 const BUILTIN_SKILLS = [
@@ -227,7 +236,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     const sessionId = (body.session_id || 'default').slice(0, 80);
     const message = (body.message || '').trim();
     if (!message) return json({ error: 'message is required' }, 400);
-    const deps = assistantDeps(env, repo);
+    const deps = assistantDeps(env, repo, { owner: await isOwnerRequest(request, env) });
     if (brainOrder(deps).length === 0) {
       return json({ error: 'No AI key configured: set the GOOGLE_API_KEY or DEEPSEEK_API_KEY secret' }, 503);
     }
@@ -585,6 +594,57 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     return json({ deleted }, deleted ? 200 : 404);
   }
 
+  // 6.4) Owner access + semantic memory of past AI chats (AuraDB chunks, Workers AI bge-m3)
+  if (path === '/api/v1/access/unlock' && method === 'POST') {
+    const body = await readJson<{ key?: string }>(request);
+    if (!(await isValidOwnerKey(env, body.key))) {
+      return json({ unlocked: false, error: env.RIN_ACCESS_KEY ? 'Kunci akses salah.' : 'RIN_ACCESS_KEY belum diset di Worker.' }, 401);
+    }
+    return new Response(JSON.stringify({ unlocked: true }), {
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Set-Cookie': ownerCookie(String(body.key).trim(), url.protocol === 'https:'),
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (path === '/api/v1/access/lock' && method === 'POST') {
+    return new Response(JSON.stringify({ unlocked: false }), {
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Set-Cookie': clearOwnerCookie(url.protocol === 'https:'),
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (path === '/api/v1/memory/status' && method === 'GET') {
+    const neo4j = Neo4jEdgeClient.fromEnv(env);
+    const stats = neo4j ? await neo4j.getStatus() : null;
+    return json({
+      configured: memoryConfigured(env),
+      unlocked: await isOwnerRequest(request, env),
+      embed_model: MEMORY_EMBED_MODEL,
+      connected: stats?.connected ?? false,
+      chunk_count: stats?.chunk_count ?? 0,
+      embedded_conversation_count: stats?.embedded_conversation_count ?? 0,
+      sources: stats?.sources ?? {},
+    });
+  }
+
+  if (path === '/api/v1/memory/search' && method === 'GET') {
+    if (!(await isOwnerRequest(request, env))) {
+      return json({ error: 'Memori chat pribadi terkunci: buka dengan kunci akses (RIN_ACCESS_KEY).' }, 401);
+    }
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 500);
+    if (!q) return json({ error: 'q is required' }, 400);
+    const limit = Math.max(1, Math.min(20, Number(url.searchParams.get('limit')) || 8));
+    const started = Date.now();
+    const hits = await searchMemory(env, q, { sourceAi: url.searchParams.get('source_ai'), limit });
+    return json({ query: q, embed_model: MEMORY_EMBED_MODEL, took_ms: Date.now() - started, hits });
+  }
+
   // 6.5) Neo4j AuraDB Cross-AI Knowledge Graph (HTTP Query API v2 + Ontology)
   if (path === '/api/v1/graph/ontology' && method === 'GET') {
     return json(ONTOLOGY_SCHEMA);
@@ -778,6 +838,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
   server.accept();
 
   const repo = new Repo(env.DB);
+  const ownerCheck = isOwnerRequest(request, env).catch(() => false);
   const chatModel = env.CHAT_MODEL || 'gemini-3.1-flash-lite';
   const ttsModel = env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
   const assistantName = env.ASSISTANT_NAME || 'Rin';
@@ -812,7 +873,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
 
   const processUserTurn = async (userText: string, _voiceEnabled: boolean, _voiceOverride?: string | null) => {
     const gen = ++activeGeneration;
-    const deps = assistantDeps(env, repo);
+    const deps = assistantDeps(env, repo, { owner: await ownerCheck });
     if (brainOrder(deps).length === 0) {
       send({ type: 'error', message: 'Belum ada API key AI (GOOGLE_API_KEY / DEEPSEEK_API_KEY) di Cloudflare Worker.' });
       return;

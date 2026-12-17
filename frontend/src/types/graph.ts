@@ -111,3 +111,32 @@ export interface GraphEntityDetail {
     source_ai: string;
   }>;
 }
+
+/** Semantic memory of past AI chats (AuraDB chunks embedded with bge-m3). */
+export interface PastChatMemoryStatus {
+  configured: boolean;
+  unlocked: boolean;
+  embed_model: string;
+  connected: boolean;
+  chunk_count: number;
+  embedded_conversation_count: number;
+  sources: Record<string, number>;
+}
+
+export interface PastChatHit {
+  chunk_key: string;
+  conv_key: string;
+  title: string;
+  source_ai: string;
+  chunk_index: number;
+  text: string;
+  started_at: string | null;
+  score: number;
+}
+
+export interface PastChatSearchResponse {
+  query: string;
+  embed_model: string;
+  took_ms: number;
+  hits: PastChatHit[];
+}

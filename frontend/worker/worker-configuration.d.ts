@@ -3,6 +3,7 @@
 // Runtime types generated with workerd@1.20261207.1 2026-12-14 nodejs_compat
 interface __BaseEnv_Env {
 	DB: D1Database;
+	AI: Ai;
 	ASSETS: Fetcher;
 	ASSISTANT_NAME: "Rin";
 	ASSISTANT_TIMEZONE: "Asia/Jakarta";
@@ -22,6 +23,7 @@ interface __BaseEnv_Env {
 	DEEPSEEK_MODEL?: string;
 	DEEPSEEK_API_KEY?: string;
 	TAVILY_API_KEY?: string;
+	RIN_ACCESS_KEY?: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
