@@ -9,6 +9,8 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from rin_assistant.application.use_cases.knowledge_embedding import (
     CHECKPOINT_PREFIX,
     KnowledgeEmbeddingUseCase,
@@ -21,6 +23,7 @@ from rin_assistant.domain.entities.knowledge_graph import (
 from rin_assistant.domain.ports.knowledge_graph import TextEmbedderPort
 from rin_assistant.domain.services.knowledge_chunker import chunk_conversation, embedding_input
 from rin_assistant.domain.services.secret_sanitizer import sanitize_secrets
+from rin_assistant.domain.services.vector_math import cosine_similarity, mean_unit_vector
 from rin_assistant.infrastructure.graph.parsers import parse_export_bytes
 from rin_assistant.infrastructure.persistence.database import AsyncSQLiteDatabase
 from rin_assistant.infrastructure.persistence.sqlite_repositories import (
@@ -229,5 +232,74 @@ async def test_embedding_use_case_stores_searches_and_resumes(tmp_path: Path) ->
 
         listed = await checkpoints.list_ingested(source_ai=CHECKPOINT_PREFIX + "chatgpt")
         assert {row["external_id"] for row in listed} == {"a", "c"}
+    finally:
+        await db.close()
+
+
+def test_mean_unit_vector_and_cosine() -> None:
+    assert mean_unit_vector([[1.0, 0.0], [0.0, 1.0]]) == pytest.approx([math.sqrt(0.5), math.sqrt(0.5)])
+    assert mean_unit_vector([]) == []
+    with pytest.raises(ValueError):
+        mean_unit_vector([[1.0, 0.0], [1.0]])
+    assert cosine_similarity([1.0, 0.0], [0.0, 2.0]) == 0.0
+    assert cosine_similarity([1.0, 1.0], [2.0, 2.0]) == pytest.approx(1.0)
+
+
+async def test_similar_chats_are_linked_across_ais(tmp_path: Path) -> None:
+    db = AsyncSQLiteDatabase(tmp_path / "link.db")
+    await db.connect()
+    try:
+        repo = FakeKnowledgeGraphRepository(enabled=True)
+        uc = KnowledgeEmbeddingUseCase(repo, HashingEmbedder(), SQLiteIngestionCheckpointRepository(db))
+        await uc.embed_conversations(
+            [
+                _conv("a", "Skripsi entailment", "bagaimana textual entailment untuk ringkasan berita indonesia",
+                      "gunakan IndoBERT untuk NLI dan TextRank untuk ekstraksi kalimat ringkasan"),
+                _conv("g1", "Entailment ringkasan", "textual entailment ringkasan berita indonesia pakai IndoBERT",
+                      "IndoBERT NLI untuk entailment, TextRank untuk ekstraksi kalimat ringkasan berita",
+                      AISource.GEMINI),
+                _conv("b", "Resep", "resep nasi goreng kecap", "pakai bawang putih kecap manis telur dan nasi dingin",
+                      AISource.GEMINI),
+            ]
+        )
+        assert all(c["embedding"] for c in repo.conversations.values())
+        # A chat embedded before conversation vectors existed gets one from its chunks.
+        del repo.conversations["gemini:b"]["embedding"]
+
+        report = await uc.link_similar_conversations(min_similarity=0.6, top_k=2)
+        assert report.vectors_backfilled == 1
+        assert set(repo.links) == {("chatgpt:a", "gemini:g1")}
+        assert repo.links[("chatgpt:a", "gemini:g1")] > 0.8
+        assert (report.conversations_linked, report.links_written) == (2, 1)
+        assert (await repo.get_stats()).similar_link_count == 1
+
+        # Rebuilt, not accumulated: a stricter threshold drops the link.
+        strict = await uc.link_similar_conversations(min_similarity=0.99, top_k=2)
+        assert strict.links_written == 0 and repo.links == {}
+
+        disabled = KnowledgeEmbeddingUseCase(
+            FakeKnowledgeGraphRepository(enabled=False), HashingEmbedder(), SQLiteIngestionCheckpointRepository(db)
+        )
+        assert (await disabled.link_similar_conversations()).links_written == 0
+    finally:
+        await db.close()
+
+
+async def test_links_touching_a_rin_note_use_the_note_threshold(tmp_path: Path) -> None:
+    db = AsyncSQLiteDatabase(tmp_path / "notes.db")
+    await db.connect()
+    try:
+        repo = FakeKnowledgeGraphRepository(enabled=True)
+        uc = KnowledgeEmbeddingUseCase(repo, HashingEmbedder(), SQLiteIngestionCheckpointRepository(db))
+        side = math.sqrt(1 - 0.75**2)
+        repo.conversations = {
+            "chatgpt:a": {"source_ai": "chatgpt", "title": "a", "embedding": [1.0, 0.0, 0.0]},
+            "chatgpt:b": {"source_ai": "chatgpt", "title": "b", "embedding": [0.75, 0.0, side]},
+            "rin:knowledge-n": {"source_ai": "rin", "title": "n", "embedding": [0.75, side, 0.0]},
+        }
+        # Two chats at 0.75 stay apart; a note at 0.75 to a chat is linked.
+        report = await uc.link_similar_conversations(min_similarity=0.85, top_k=5, note_min_similarity=0.70)
+        assert set(repo.links) == {("chatgpt:a", "rin:knowledge-n")}
+        assert report.links_written == 1
     finally:
         await db.close()

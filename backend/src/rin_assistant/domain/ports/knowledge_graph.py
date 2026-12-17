@@ -88,6 +88,22 @@ class KnowledgeGraphRepository(ABC):
         max_per_conversation: int = 2,
     ) -> list[KnowledgeChunkHit]: ...
 
+    @abstractmethod
+    async def backfill_conversation_embeddings(self) -> int:
+        """Gives each embedded conversation that lacks one a conversation vector (the mean of its
+        chunk vectors). Returns how many conversations were filled."""
+        ...
+
+    @abstractmethod
+    async def link_similar_conversations(
+        self, *, min_similarity: float, top_k: int, note_min_similarity: float | None = None
+    ) -> tuple[int, int]:
+        """Rebuilds SIMILAR_TO between conversations from their vectors: each one links to its
+        ``top_k`` nearest conversations whose cosine similarity is at least ``min_similarity``
+        (``note_min_similarity`` when either side is a note Rin saved, source "rin").
+        Returns ``(conversations_linked, links_written)``."""
+        ...
+
 
 class TextEmbedderPort(ABC):
     """Port for turning text into dense vectors (documents at import time, queries at search time)."""

@@ -7,6 +7,7 @@ const SOURCE_STYLE: Record<string, string> = {
   chatgpt: 'border-emerald-400/40 text-emerald-200',
   gemini: 'border-sky-400/40 text-sky-200',
   claude: 'border-orange-400/40 text-orange-200',
+  rin: 'border-pink-400/40 text-pink-200',
 };
 
 /**
@@ -76,7 +77,7 @@ export const PastChatsPanel: React.FC = () => {
   };
 
   const sources = Object.entries(status?.sources ?? {})
-    .filter(([s]) => s === 'chatgpt' || s === 'gemini' || s === 'claude')
+    .filter(([s]) => s === 'chatgpt' || s === 'gemini' || s === 'claude' || s === 'rin')
     .map(([s, n]) => `${s} ${n}`)
     .join(' · ');
 
@@ -155,6 +156,7 @@ export const PastChatsPanel: React.FC = () => {
             <option value="">Semua</option>
             <option value="chatgpt">ChatGPT</option>
             <option value="gemini">Gemini</option>
+            <option value="rin">Catatan Rin</option>
           </select>
           <button
             type="submit"

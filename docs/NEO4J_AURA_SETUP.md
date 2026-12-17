@@ -120,6 +120,26 @@ Claude exports, and Google Takeout **My Activity → Gemini Apps** (`MyActivity.
 `AktivitasSaya.html`, any account language). Other Takeout activity (YouTube, Chrome, Maps, Search…)
 is ignored. Secrets are redacted before embedding. Re-runs only embed new or changed chats.
 
+### Links between chats (`SIMILAR_TO`)
+
+Each embedded chat also gets one vector of its own, the mean of its chunk vectors
+(`Conversation.embedding`, index `rin_conversation_embedding`). After every run that embedded
+something, chats are linked to their 5 nearest chats whose cosine similarity is at least 0.85:
+`(:Conversation)-[:SIMILAR_TO {similarity}]->(:Conversation)`. Links are rebuilt from scratch each
+time, so they never go stale, and they cross AIs: a ChatGPT chat and a Gemini chat about the same
+thing end up next to each other. Chats with nothing that close (small talk, one-off questions) stay
+unlinked.
+
+```bash
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_knowledge --link                        # relink only
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_knowledge --link --min-similarity 0.8   # looser
+```
+
+`KNOWLEDGE_LINK_MIN_SIMILARITY` and `KNOWLEDGE_LINK_TOP_K` set the defaults; `--no-link` skips the
+step after embedding. Links that touch a note Rin saved (below) use `KNOWLEDGE_NOTE_LINK_MIN_SIMILARITY`
+(0.70): a short note never gets as close to a whole chat's mean vector as two chats on one topic do. `similarity` is the plain cosine. Neo4j's own vector index score is
+`(1 + cosine) / 2`, so 0.85 here is 0.925 there.
+
 ### Online (Cloudflare Worker)
 
 The Worker embeds questions with the same model on Workers AI (`@cf/baai/bge-m3`), so its query
@@ -132,7 +152,20 @@ npx wrangler secret put NEO4J_URI         # plus NEO4J_USERNAME, NEO4J_PASSWORD,
 ```
 
 - Web: Cockpit → Brain → **Chat AI**, enter the key once; the Worker keeps it in an HttpOnly cookie.
-  Rin then uses relevant past chats as context in web chat and calls.
+  Rin then uses relevant past chats as context in web chat, and in voice calls (Gemini Live) she gets
+  a `search_past_chats` tool she calls when you bring up something from before. Each call also starts
+  with the last 20 messages of the session, so it carries on from the previous chat or call.
+- Without the key, Rin says the archive is locked instead of guessing.
+- **What you tell Rin to remember or learn goes into the archive too.** `remember` / `remember_fact`
+  (short personal facts) and `save_knowledge` (explanations, how-tos, project notes, pasted text) are
+  stored in D1 as before, and for the owner they are also written to AuraDB as
+  `(:Conversation:Note {source_ai: 'rin', data_kind: 'memory'|'knowledge'})` with embedded chunks,
+  linked `SIMILAR_TO` to related chats right away. Cockpit edits and deletes of memories and knowledge
+  docs follow them there. Guests' saves stay in D1 only.
+
+```cypher
+MATCH p = (n:Note)-[:SIMILAR_TO]-(:Conversation) RETURN p;
+```
 - Telegram: only chats listed in `TELEGRAM_CHAT_IDS` get past-chat context.
 - API: `GET /api/v1/memory/search?q=...` with header `X-Rin-Key: <key>`; `GET /api/v1/memory/status`.
 
@@ -156,6 +189,21 @@ Largest embedded chats and their passages:
 MATCH (c:Conversation) WHERE c.chunk_count > 0
 RETURN c.source_ai, c.title, c.chunk_count, c.started_at
 ORDER BY c.chunk_count DESC LIMIT 20;
+```
+
+Related chats, across AIs (`SIMILAR_TO`):
+
+```cypher
+MATCH p = (:Conversation)-[:SIMILAR_TO]-(:Conversation)
+RETURN p;
+```
+
+Everything close to one chat, two steps out:
+
+```cypher
+MATCH p = (c:Conversation)-[:SIMILAR_TO*1..2]-(:Conversation)
+WHERE c.title CONTAINS 'Tugas Akhir'
+RETURN p LIMIT 200;
 ```
 
 Visualize a project or technology and everything connected to it:

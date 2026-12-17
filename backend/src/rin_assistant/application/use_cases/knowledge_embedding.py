@@ -1,5 +1,8 @@
 """Semantic memory: embed past AI conversations into AuraDB chunks and search them by meaning.
 
+Embedded conversations are also linked to each other (SIMILAR_TO) when their overall vectors are
+close, so related chats from different AIs and different months show up as one neighbourhood.
+
 Unlike the Gemini knowledge-graph import, nothing here calls a cloud model: chunks are embedded
 by a local model (see ``SentenceTransformerEmbedder``). Runs are resumable and idempotent: a
 conversation is re-embedded only when its content, the model or the chunker changed.
@@ -15,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from rin_assistant.domain.entities.knowledge_graph import (
+    ConversationLinkReport,
     EmbeddingBatchReport,
     KnowledgeChunk,
     KnowledgeChunkHit,
@@ -187,6 +191,29 @@ class KnowledgeEmbeddingUseCase:
                 relation_count=0,
             )
         return written, 0
+
+    async def link_similar_conversations(
+        self,
+        *,
+        min_similarity: float = 0.85,
+        top_k: int = 5,
+        note_min_similarity: float = 0.70,
+    ) -> ConversationLinkReport:
+        """Rebuilds SIMILAR_TO links between all embedded conversations."""
+        if not self._graph.is_enabled:
+            return ConversationLinkReport(0, 0, 0, min_similarity, top_k)
+        # Chats embedded before conversation vectors existed get theirs from the stored chunks.
+        backfilled = await self._graph.backfill_conversation_embeddings()
+        linked, links = await self._graph.link_similar_conversations(
+            min_similarity=min_similarity, top_k=top_k, note_min_similarity=note_min_similarity
+        )
+        return ConversationLinkReport(
+            conversations_linked=linked,
+            links_written=links,
+            vectors_backfilled=backfilled,
+            min_similarity=min_similarity,
+            top_k=top_k,
+        )
 
     async def search(
         self,

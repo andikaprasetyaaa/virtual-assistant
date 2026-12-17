@@ -5,6 +5,7 @@ Examples:
   python -m rin_assistant.interfaces.cli.embed_knowledge                 # all of data/knowledge
   python -m rin_assistant.interfaces.cli.embed_knowledge path/to/export --limit 50
   python -m rin_assistant.interfaces.cli.embed_knowledge --search "skripsi IndoBERT entailment"
+  python -m rin_assistant.interfaces.cli.embed_knowledge --link              # only rebuild SIMILAR_TO
   python -m rin_assistant.interfaces.cli.embed_knowledge --stats
 """
 
@@ -53,6 +54,24 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--top", type=int, default=5, help="Results for --search (default 5).")
     parser.add_argument("--source-ai", default=None, help="Only search chats from this AI (chatgpt, gemini…).")
     parser.add_argument("--stats", action="store_true", help="Print AuraDB chunk and conversation counts.")
+    parser.add_argument(
+        "--link", action="store_true", help="Only rebuild SIMILAR_TO links between embedded chats (no embedding)."
+    )
+    parser.add_argument(
+        "--no-link", action="store_true", help="Skip rebuilding SIMILAR_TO links after embedding."
+    )
+    parser.add_argument(
+        "--min-similarity",
+        type=float,
+        default=None,
+        help="Cosine needed for a SIMILAR_TO link (default KNOWLEDGE_LINK_MIN_SIMILARITY, 0.85).",
+    )
+    parser.add_argument(
+        "--link-top",
+        type=int,
+        default=None,
+        help="Nearest chats each chat links to (default KNOWLEDGE_LINK_TOP_K, 5).",
+    )
     return parser
 
 
@@ -68,6 +87,23 @@ def _collect(paths: list[Path], source_hint: str, default_root: Path) -> list[No
         else:
             conversations.extend(parse_export_path(path, source_hint=source_hint))
     return conversations
+
+
+async def _link(uc: KnowledgeEmbeddingUseCase, settings: Settings, args: argparse.Namespace) -> None:
+    min_similarity = (
+        args.min_similarity if args.min_similarity is not None else settings.knowledge_link_min_similarity
+    )
+    top_k = args.link_top if args.link_top is not None else settings.knowledge_link_top_k
+    print(f"Linking similar chats (cosine >= {min_similarity}, top {top_k} each)…")
+    report = await uc.link_similar_conversations(
+        min_similarity=min_similarity,
+        top_k=top_k,
+        note_min_similarity=settings.knowledge_note_link_min_similarity,
+    )
+    backfill = f" · {report.vectors_backfilled} chat vectors backfilled" if report.vectors_backfilled else ""
+    print(
+        f"[LINK] {report.links_written} SIMILAR_TO links between {report.conversations_linked} chats{backfill}"
+    )
 
 
 def _print_progress(p: EmbeddingProgress) -> None:
@@ -97,7 +133,7 @@ async def _run_async(args: argparse.Namespace) -> int:
     await db.connect()
     try:
         uc = KnowledgeEmbeddingUseCase(graph_repo, embedder, SQLiteIngestionCheckpointRepository(db))
-        needs_db = not args.dry_run or args.search or args.stats
+        needs_db = not args.dry_run or args.search or args.stats or args.link
         if needs_db and not graph_repo.is_enabled:
             print("Neo4j AuraDB is disabled: set NEO4J_ENABLED=true, NEO4J_URI and NEO4J_PASSWORD.", file=sys.stderr)
             return 2
@@ -108,9 +144,14 @@ async def _run_async(args: argparse.Namespace) -> int:
             stats = await graph_repo.get_stats()
             print(
                 f"AuraDB: {stats.chunk_count} chunks from {stats.embedded_conversation_count} embedded chats "
-                f"({stats.conversation_count} conversations total, {stats.entity_count} entities)."
+                f"({stats.conversation_count} conversations total, {stats.entity_count} entities), "
+                f"{stats.similar_link_count} SIMILAR_TO links."
             )
             print(f"Conversations by source: {stats.sources}")
+            return 0
+
+        if args.link:
+            await _link(uc, settings, args)
             return 0
 
         if args.search:
@@ -153,6 +194,8 @@ async def _run_async(args: argparse.Namespace) -> int:
         )
         for err in report.errors[:20]:
             print(f"  ERR: {err}", file=sys.stderr)
+        if not report.dry_run and report.embedded_conversations and not args.no_link:
+            await _link(uc, settings, args)
         return 1 if report.errors else 0
     finally:
         await graph_repo.close()

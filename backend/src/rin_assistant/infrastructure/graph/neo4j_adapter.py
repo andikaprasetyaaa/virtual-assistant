@@ -29,6 +29,7 @@ from rin_assistant.domain.entities.knowledge_graph import (
     sanitize_relation_type,
 )
 from rin_assistant.domain.ports.knowledge_graph import KnowledgeGraphRepository
+from rin_assistant.domain.services.vector_math import mean_unit_vector
 
 logger = logging.getLogger(__name__)
 
@@ -102,8 +103,17 @@ class NullKnowledgeGraphRepository(KnowledgeGraphRepository):
     ) -> list[KnowledgeChunkHit]:
         return []
 
+    async def backfill_conversation_embeddings(self) -> int:
+        return 0
+
+    async def link_similar_conversations(
+        self, *, min_similarity: float, top_k: int, note_min_similarity: float | None = None
+    ) -> tuple[int, int]:
+        return 0, 0
+
 
 CHUNK_VECTOR_INDEX = "rin_chunk_embedding"
+CONVERSATION_VECTOR_INDEX = "rin_conversation_embedding"
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -161,6 +171,11 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
             (
                 f"CREATE VECTOR INDEX {CHUNK_VECTOR_INDEX} IF NOT EXISTS "
                 "FOR (k:Chunk) ON (k.embedding) "
+                "OPTIONS {indexConfig: {`vector.dimensions`: $chunk_dim, `vector.similarity_function`: 'cosine'}}"
+            ),
+            (
+                f"CREATE VECTOR INDEX {CONVERSATION_VECTOR_INDEX} IF NOT EXISTS "
+                "FOR (c:Conversation) ON (c.embedding) "
                 "OPTIONS {indexConfig: {`vector.dimensions`: $chunk_dim, `vector.similarity_function`: 'cosine'}}"
             ),
         ]
@@ -378,6 +393,7 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                     "last_message_at": _iso(conv.updated_at or (max(stamps) if stamps else None)),
                     "message_count": len(conv.messages),
                     "chunk_count": len(chunks),
+                    "embedding": mean_unit_vector(vectors),
                 }
             )
             for chunk, vec in zip(chunks, vectors, strict=True):
@@ -416,6 +432,8 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                         c.embedded_at = datetime(),
                         c.updated_at = datetime()
                     MERGE (c)-[:FROM_SOURCE]->(s)
+                    WITH c, cv
+                    CALL db.create.setNodeVectorProperty(c, 'embedding', cv.embedding)
                     """,
                     convs=convs,
                     model=embedding_model,
@@ -513,6 +531,104 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                 if len(hits) >= limit:
                     break
         return hits
+
+    async def backfill_conversation_embeddings(self) -> int:
+        if not self.is_enabled:
+            return 0
+        driver = self._ensure_driver()
+        async with driver.session(database=self._settings.neo4j_database) as session:
+            res = await session.run(
+                "MATCH (c:Conversation) WHERE c.chunk_count > 0 AND c.embedding IS NULL RETURN c.conv_key AS key"
+            )
+            keys = [str(rec["key"]) async for rec in res]
+            filled = 0
+            for start in range(0, len(keys), 50):
+                res = await session.run(
+                    """
+                    UNWIND $keys AS key
+                    MATCH (:Conversation {conv_key: key})-[:HAS_CHUNK]->(k:Chunk)
+                    WHERE k.embedding IS NOT NULL
+                    RETURN key, collect(k.embedding) AS vectors
+                    """,
+                    keys=keys[start : start + 50],
+                )
+                rows = [
+                    {"key": rec["key"], "embedding": mean_unit_vector(rec["vectors"])}
+                    async for rec in res
+                    if rec["vectors"]
+                ]
+                if not rows:
+                    continue
+                await (
+                    await session.run(
+                        """
+                        UNWIND $rows AS row
+                        MATCH (c:Conversation {conv_key: row.key})
+                        CALL db.create.setNodeVectorProperty(c, 'embedding', row.embedding)
+                        """,
+                        rows=rows,
+                    )
+                ).consume()
+                filled += len(rows)
+        return filled
+
+    async def link_similar_conversations(
+        self, *, min_similarity: float, top_k: int, note_min_similarity: float | None = None
+    ) -> tuple[int, int]:
+        if not self.is_enabled:
+            return 0, 0
+        note_min = min_similarity if note_min_similarity is None else note_min_similarity
+        driver = self._ensure_driver()
+        async with driver.session(
+            database=self._settings.neo4j_database,
+            notifications_disabled_classifications=[NotificationDisabledClassification.DEPRECATION],
+        ) as session:
+            # The index is created by initialize(); a fresh one must finish populating first.
+            await (await session.run(f"CALL db.awaitIndex('{CONVERSATION_VECTOR_INDEX}', 600)")).consume()
+            res = await session.run(
+                "MATCH (c:Conversation) WHERE c.embedding IS NOT NULL RETURN c.conv_key AS key ORDER BY key"
+            )
+            keys = [str(rec["key"]) async for rec in res]
+            # Rebuilt from scratch every time: a changed conversation also changes who its
+            # neighbours' nearest conversations are.
+            await (await session.run("MATCH ()-[r:SIMILAR_TO]->() DELETE r")).consume()
+            for start in range(0, len(keys), 200):
+                # Vector index scores are (1 + cosine) / 2; links keep the plain cosine. Each pair
+                # gets one link, pointing from the smaller conv_key to the larger.
+                await (
+                    await session.run(
+                        f"""
+                        UNWIND $keys AS key
+                        MATCH (a:Conversation {{conv_key: key}})
+                        CALL db.index.vector.queryNodes('{CONVERSATION_VECTOR_INDEX}', $k, a.embedding)
+                        YIELD node AS b, score
+                        WITH a, b, 2 * score - 1 AS sim
+                        WHERE b <> a
+                          AND sim >= CASE WHEN a.source_ai = 'rin' OR b.source_ai = 'rin'
+                                          THEN $note_min_sim ELSE $min_sim END
+                        WITH CASE WHEN a.conv_key < b.conv_key THEN a ELSE b END AS x,
+                             CASE WHEN a.conv_key < b.conv_key THEN b ELSE a END AS y, sim
+                        MERGE (x)-[r:SIMILAR_TO]->(y)
+                        SET r.similarity = round(sim, 4), r.linked_at = datetime()
+                        """,
+                        keys=keys[start : start + 200],
+                        k=top_k + 1,
+                        min_sim=min_similarity,
+                        note_min_sim=note_min,
+                    )
+                ).consume()
+            res = await session.run(
+                """
+                OPTIONAL MATCH (:Conversation)-[r:SIMILAR_TO]->(:Conversation)
+                WITH count(r) AS links
+                OPTIONAL MATCH (c:Conversation) WHERE EXISTS { (c)-[:SIMILAR_TO]-() }
+                RETURN links, count(c) AS linked
+                """
+            )
+            row = await res.single()
+        if not row:
+            return 0, 0
+        return int(row["linked"]), int(row["links"])
 
     async def clear_dummy_data(self) -> dict[str, int]:
         """Removes seeded dummy conversations, dummy edges, and orphaned entities cleanly."""
@@ -863,7 +979,9 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                     OPTIONAL MATCH (k:Chunk)
                     WITH count(k) AS chunks
                     OPTIONAL MATCH (c:Conversation) WHERE c.chunk_count > 0
-                    RETURN chunks, count(c) AS embedded
+                    WITH chunks, count(c) AS embedded
+                    OPTIONAL MATCH (:Conversation)-[l:SIMILAR_TO]->(:Conversation)
+                    RETURN chunks, embedded, count(l) AS links
                     """
                 )
                 chunk_row = await chunk_res.single()
@@ -878,6 +996,7 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                 entity_types=entity_types,
                 chunk_count=int(chunk_row["chunks"]) if chunk_row else 0,
                 embedded_conversation_count=int(chunk_row["embedded"]) if chunk_row else 0,
+                similar_link_count=int(chunk_row["links"]) if chunk_row else 0,
             )
         except Exception as exc:
             logger.warning("Neo4j get_stats failed: %s", exc)
