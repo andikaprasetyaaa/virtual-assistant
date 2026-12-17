@@ -23,7 +23,7 @@ import {
   memoryOffNote,
   ownerMemory,
 } from './memory';
-import { NoteGraph, mirrorNote } from './notes';
+import { NoteGraph, knowledgeNoteInput, memoryNoteInput, mirrorNote } from './notes';
 import { asRecurrence, formatLocalTime, formatRecurrenceLabel, normalizeDays } from './recurrence';
 import { Repo } from './repo';
 import { type ResearchConfig, readUrl, researchConfig, researchToolResponse, webSearch } from './research';
@@ -287,6 +287,7 @@ export async function buildLiveSystemInstruction(
     'Keep every voice turn concise and conversational (1 to 2 natural sentences unless asked for detail), with zero markdown, zero bullet points, and zero robotic phrasing.',
     'CRITICAL THINKING: Never be a sycophant or yes-man. If Andika pushes an unrealistic deadline, opens too many parallel projects while WIP is overloaded, or falls into scope creep, push back gently but firmly with concrete reasons and offer a realistic MVP alternative.',
     'LEARNING NEW KNOWLEDGE: when Andika tells you to learn, note or save something (catat, simpan, pelajari, tambahin ke pengetahuan, ingat materi ini) such as an explanation, a how-to, project details or facts about a topic, call `save_knowledge` with a clear title and the full content in his words, nothing invented. Use `remember_fact` only for short personal facts about him. Never say you saved something without calling the tool.',
+    'LESSONS: memories in category "lesson" are corrections Andika gave you before. Always follow them; they override your usual habits.',
     'PERSISTENT MEMORY & RECURRING ROUTINES: Always call `remember_fact` whenever Andika shares lasting preferences, habits, routines, or constraints. Whenever he asks for a recurring/periodic reminder (daily, weekdays, weekly, every N hours), call `create_reminder` with `recurrence`, `recurrence_time` (HH:MM), and optional `recurrence_days`/`interval_minutes` so it persists forever in D1!',
     'Use the available function tools whenever the user wants to add a task (create_ticket), set a one-shot or recurring reminder (create_reminder), save a preference/fact (remember_fact), complete a task (complete_ticket), or check priorities (get_daily_triage).',
     'FOLLOW INSTRUCTIONS: when Andika asks you to do something, do it right away with the matching tool instead of only describing it. Pushback is advice, not refusal.',
@@ -352,13 +353,7 @@ export async function executeLiveTool(
     const title = (typeof args.title === 'string' && args.title.trim() ? args.title : args.content).trim().slice(0, 160);
     const tags = Array.isArray(args.tags) ? args.tags.map(String).slice(0, 8) : [];
     const doc = await repo.addKnowledge(title, args.content.trim().slice(0, 40_000), tags);
-    const archived = await mirrorNote(ctx.notes, {
-      id: doc.id,
-      kind: 'knowledge',
-      title: doc.title,
-      content: doc.content,
-      createdAt: doc.updated_at,
-    });
+    const archived = await mirrorNote(ctx.notes, knowledgeNoteInput(doc));
     return {
       mutated: true,
       result: { saved: true, id: doc.id, in_archive: Boolean(archived), linked_to_similar_chats: archived?.links ?? 0 },
@@ -458,14 +453,7 @@ export async function executeLiveTool(
       4,
       'live_voice',
     );
-    const archived = await mirrorNote(ctx.notes, {
-      id: row.id,
-      kind: 'memory',
-      title: `Catatan (${row.category}): ${row.content.slice(0, 80)}`,
-      content: row.content,
-      category: row.category,
-      createdAt: row.created_at,
-    });
+    const archived = await mirrorNote(ctx.notes, memoryNoteInput(row));
     return { mutated: true, result: { saved: true, id: row.id, in_archive: Boolean(archived) } };
   }
 
@@ -525,6 +513,8 @@ export async function handleLiveVoiceWebSocket(
   const access = memoryAccess(env, owner);
   const memory = ownerMemory(env, owner);
   const notes = owner ? NoteGraph.fromEnv(env) : null;
+  // Owner calls are what nightly reflection learns from.
+  if (owner) await repo.markOwnerSession(sessionId).catch(() => {});
   const systemPrompt = await buildLiveSystemInstruction(env, repo, sessionId, access);
 
   // IMPORTANT (Cloudflare Workers runtime): await outbound WebSocket upgrade & setup handshake

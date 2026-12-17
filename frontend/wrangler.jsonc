@@ -34,10 +34,16 @@
     // Chat brain order: "auto" = Gemini first, DeepSeek fallback (when DEEPSEEK_API_KEY is set);
     // "deepseek" = DeepSeek first, Gemini fallback; "gemini" = Gemini only.
     "CHAT_PROVIDER": "auto",
-    "DEEPSEEK_MODEL": "deepseek-flash"
+    // DeepSeek-compatible endpoint. The official API (https://api.deepseek.com) also enables the
+    // DeepSeek web search/fetch tools; an OpenAI-compatible reseller is used for chat only.
+    "DEEPSEEK_BASE_URL": "https://api.kelontongai.id/v1",
+    "DEEPSEEK_MODEL": "deepseek-v4.1-flash",
+    // Brain for nightly self-learning (reflection): "deepseek" (default) or "gemini"; the other is fallback.
+    "REFLECTION_PROVIDER": "deepseek"
   },
   // Secret values never live in this file — set them via `wrangler secret put <NAME>`.
-  // Optional secrets: DEEPSEEK_API_KEY (fallback brain + free server-side web search),
+  // Optional secrets: DEEPSEEK_API_KEY (fallback brain + self-learning brain; for the endpoint in
+  // DEEPSEEK_BASE_URL),
   // TAVILY_API_KEY (extra web search provider, 1,000 free credits/month),
   // RIN_ACCESS_KEY (owner key that unlocks Rin's private chat memory from AuraDB; without it the
   // memory stays locked), NEO4J_URI / NEO4J_USERNAME / NEO4J_PASSWORD / NEO4J_DATABASE.
@@ -45,8 +51,10 @@
     "required": ["GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS", "TELEGRAM_WEBHOOK_SECRET"]
   },
   "triggers": {
-    // 1-minute precision proactive task deadline & Auto-Call alarm sweep (Web + Telegram).
-    "crons": ["* * * * *"]
+    // "* * * * *": 1-minute proactive task deadline & Auto-Call alarm sweep (Web + Telegram).
+    // "17 19 * * *": nightly self-learning at 03:17 WITA (reflection.ts REFLECTION_CRON must match);
+    // it also keeps the AuraDB Free instance from pausing after 3 idle days.
+    "crons": ["* * * * *", "17 19 * * *"]
   },
   "observability": {
     "enabled": true,

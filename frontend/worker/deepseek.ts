@@ -7,10 +7,14 @@
  *   only model tokens are. It cannot be combined with JSON mode or function tools in one request,
  *   so it runs as a separate research call.
  * - `fetchPage`: the standalone Fetch API (page -> Markdown).
+ *
+ * `DEEPSEEK_BASE_URL` points it at another OpenAI-compatible endpoint serving DeepSeek models (a
+ * reseller such as api.kelontongai.id/v1). Those serve chat completions only, so web search and
+ * page fetch stay off there (`hasDeepSeekTools`).
  */
 import { type GeminiContent, type WebSource, parseModelJson } from './gemini';
 
-const API_BASE = 'https://api.deepseek.com';
+export const OFFICIAL_DEEPSEEK_BASE = 'https://api.deepseek.com';
 export const DEFAULT_DEEPSEEK_MODEL = 'deepseek-flash';
 
 export class DeepSeekError extends Error {
@@ -34,6 +38,7 @@ interface ChatCompletion {
       annotations?: Array<{ type?: string; url_citation?: { url?: string; title?: string } }>;
       server_tool_calls?: Array<{ calls?: Array<{ sources?: unknown }> }>;
     };
+    finish_reason?: string | null;
   }>;
 }
 
@@ -69,15 +74,23 @@ function collectSources(message: NonNullable<NonNullable<ChatCompletion['choices
 }
 
 export class DeepSeekClient {
+  private readonly baseUrl: string;
+  /** True only on DeepSeek's own API: the server-side web search and the Fetch API exist there. */
+  readonly hasDeepSeekTools: boolean;
+
   constructor(
     private readonly apiKey: string,
     readonly model: string = DEFAULT_DEEPSEEK_MODEL,
-  ) {}
+    baseUrl: string = OFFICIAL_DEEPSEEK_BASE,
+  ) {
+    this.baseUrl = (baseUrl.trim() || OFFICIAL_DEEPSEEK_BASE).replace(/\/+$/, '');
+    this.hasDeepSeekTools = /^https:\/\/api\.deepseek\.com(\/v1)?$/i.test(this.baseUrl);
+  }
 
   private async post<T>(path: string, body: unknown, timeoutMs: number): Promise<T> {
     let res: Response;
     try {
-      res = await fetch(`${API_BASE}${path}`, {
+      res = await fetch(`${this.baseUrl}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}` },
         body: JSON.stringify(body),
@@ -104,13 +117,39 @@ export class DeepSeekClient {
       temperature: 0.7,
       max_tokens: maxTokens,
     };
-    // The docs warn JSON mode can rarely return blank content; one retry covers it.
+    // JSON mode can return blank content, and OpenAI-compatible resellers do not always enforce
+    // it: after a history of plain-text turns the model may answer in prose. One retry covers
+    // both: blank -> ask again with more room; prose -> hand the answer back and ask for json.
+    let problem = 'empty content';
+    let request = body;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const data = await this.post<ChatCompletion>('/chat/completions', body, timeoutMs);
-      const raw = data.choices?.[0]?.message?.content?.trim() ?? '';
-      if (raw) return parseModelJson<T>(raw);
+      const data = await this.post<ChatCompletion>('/chat/completions', request, timeoutMs);
+      const choice = data.choices?.[0];
+      const raw = choice?.message?.content?.trim() ?? '';
+      if (!raw) {
+        request = { ...body, max_tokens: Math.min(maxTokens * 2, 8_192) };
+        continue;
+      }
+      try {
+        return parseModelJson<T>(raw);
+      } catch {
+        problem = `unparseable (finish_reason=${choice?.finish_reason ?? '?'}, ${raw.length} chars)`;
+        request = {
+          ...body,
+          max_tokens: Math.min(maxTokens * 2, 8_192),
+          messages: [
+            ...body.messages,
+            { role: 'assistant', content: raw.slice(0, 4_000) },
+            {
+              role: 'user',
+              content:
+                'That reply was not valid json. Send the same answer again as exactly one json object with the keys the system message asks for, and nothing outside it.',
+            },
+          ],
+        };
+      }
     }
-    throw new DeepSeekError('DeepSeek returned empty JSON content', 502);
+    throw new DeepSeekError(`DeepSeek returned no usable json: ${problem}`, 502);
   }
 
   /** Let deepseek-flash search the web server-side and answer with citations. */
@@ -143,7 +182,8 @@ export class DeepSeekClient {
 
   /** Standalone Fetch API: one page as Markdown. */
   async fetchPage(url: string, timeoutMs = 12_000): Promise<{ title: string; content: string }> {
-    const data = await this.post<{ title?: string; content?: string }>('/v1/tools/fetch', { url }, timeoutMs);
+    const path = this.baseUrl.endsWith('/v1') ? '/tools/fetch' : '/v1/tools/fetch';
+    const data = await this.post<{ title?: string; content?: string }>(path, { url }, timeoutMs);
     const content = data.content?.trim() ?? '';
     if (!content) throw new DeepSeekError(`DeepSeek fetch returned no content for ${url}`, 502);
     return { title: data.title?.trim() || url, content };
