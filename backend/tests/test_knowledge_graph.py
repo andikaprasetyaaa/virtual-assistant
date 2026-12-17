@@ -33,6 +33,7 @@ from rin_assistant.domain.ports.knowledge_graph import (
     KnowledgeGraphRepository,
 )
 from rin_assistant.domain.services.secret_sanitizer import sanitize_secrets
+from rin_assistant.domain.services.vector_math import cosine_similarity, mean_unit_vector
 from rin_assistant.infrastructure.graph.gemini_extractor import GeminiGraphExtractor
 from rin_assistant.infrastructure.graph.parsers import parse_export_bytes
 from rin_assistant.infrastructure.persistence.database import AsyncSQLiteDatabase
@@ -52,6 +53,7 @@ class FakeKnowledgeGraphRepository(KnowledgeGraphRepository):
         self.relations: list[dict[str, Any]] = []
         self.conversations: dict[str, dict[str, Any]] = {}
         self.chunks: dict[str, dict[str, Any]] = {}
+        self.links: dict[tuple[str, str], float] = {}
 
     @property
     def is_enabled(self) -> bool:
@@ -176,6 +178,8 @@ class FakeKnowledgeGraphRepository(KnowledgeGraphRepository):
             relation_count=len(self.relations),
             conversation_count=len(self.conversations),
             sources=sources,
+            chunk_count=len(self.chunks),
+            similar_link_count=len(self.links),
         )
 
     async def get_subgraph(
@@ -198,7 +202,11 @@ class FakeKnowledgeGraphRepository(KnowledgeGraphRepository):
         written = 0
         for conv, chunks, vectors in items:
             conv_key = f"{conv.source_ai.value}:{conv.external_id}"
-            self.conversations[conv_key] = {"source_ai": conv.source_ai.value, "title": conv.title}
+            self.conversations[conv_key] = {
+                "source_ai": conv.source_ai.value,
+                "title": conv.title,
+                "embedding": mean_unit_vector(vectors),
+            }
             self.chunks = {k: v for k, v in self.chunks.items() if v["conv_key"] != conv_key}
             for chunk, vec in zip(chunks, vectors, strict=True):
                 self.chunks[f"{conv_key}#{chunk.index}"] = {
@@ -248,6 +256,28 @@ class FakeKnowledgeGraphRepository(KnowledgeGraphRepository):
                 )
             )
         return hits[:limit]
+
+    async def backfill_conversation_embeddings(self) -> int:
+        filled = 0
+        for key, conv in self.conversations.items():
+            vectors = [c["embedding"] for c in self.chunks.values() if c["conv_key"] == key]
+            if vectors and not conv.get("embedding"):
+                conv["embedding"] = mean_unit_vector(vectors)
+                filled += 1
+        return filled
+
+    async def link_similar_conversations(self, *, min_similarity: float, top_k: int) -> tuple[int, int]:
+        vecs = {k: c["embedding"] for k, c in self.conversations.items() if c.get("embedding")}
+        self.links = {}
+        for a, va in vecs.items():
+            nearest = sorted(
+                ((cosine_similarity(va, vb), b) for b, vb in vecs.items() if b != a), reverse=True
+            )[:top_k]
+            for sim, b in nearest:
+                if sim >= min_similarity:
+                    self.links[(min(a, b), max(a, b))] = round(sim, 4)
+        linked = {key for pair in self.links for key in pair}
+        return len(linked), len(self.links)
 
 
 class StubGraphExtractor(GraphExtractorPort):

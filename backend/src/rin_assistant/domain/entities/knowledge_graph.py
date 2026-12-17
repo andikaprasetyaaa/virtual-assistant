@@ -327,6 +327,18 @@ class GraphStats:
     entity_types: dict[str, int] = field(default_factory=dict)
     chunk_count: int = 0
     embedded_conversation_count: int = 0
+    similar_link_count: int = 0
+
+
+@dataclass(slots=True)
+class ConversationLinkReport:
+    """Summary of rebuilding SIMILAR_TO links between embedded conversations."""
+
+    conversations_linked: int
+    links_written: int
+    vectors_backfilled: int
+    min_similarity: float
+    top_k: int
 
 
 @dataclass(slots=True)

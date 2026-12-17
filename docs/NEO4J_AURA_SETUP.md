@@ -120,6 +120,25 @@ Claude exports, and Google Takeout **My Activity → Gemini Apps** (`MyActivity.
 `AktivitasSaya.html`, any account language). Other Takeout activity (YouTube, Chrome, Maps, Search…)
 is ignored. Secrets are redacted before embedding. Re-runs only embed new or changed chats.
 
+### Links between chats (`SIMILAR_TO`)
+
+Each embedded chat also gets one vector of its own, the mean of its chunk vectors
+(`Conversation.embedding`, index `rin_conversation_embedding`). After every run that embedded
+something, chats are linked to their 5 nearest chats whose cosine similarity is at least 0.85:
+`(:Conversation)-[:SIMILAR_TO {similarity}]->(:Conversation)`. Links are rebuilt from scratch each
+time, so they never go stale, and they cross AIs: a ChatGPT chat and a Gemini chat about the same
+thing end up next to each other. Chats with nothing that close (small talk, one-off questions) stay
+unlinked.
+
+```bash
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_knowledge --link                        # relink only
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_knowledge --link --min-similarity 0.8   # looser
+```
+
+`KNOWLEDGE_LINK_MIN_SIMILARITY` and `KNOWLEDGE_LINK_TOP_K` set the defaults; `--no-link` skips the
+step after embedding. `similarity` is the plain cosine. Neo4j's own vector index score is
+`(1 + cosine) / 2`, so 0.85 here is 0.925 there.
+
 ### Online (Cloudflare Worker)
 
 The Worker embeds questions with the same model on Workers AI (`@cf/baai/bge-m3`), so its query
@@ -156,6 +175,21 @@ Largest embedded chats and their passages:
 MATCH (c:Conversation) WHERE c.chunk_count > 0
 RETURN c.source_ai, c.title, c.chunk_count, c.started_at
 ORDER BY c.chunk_count DESC LIMIT 20;
+```
+
+Related chats, across AIs (`SIMILAR_TO`):
+
+```cypher
+MATCH p = (:Conversation)-[:SIMILAR_TO]-(:Conversation)
+RETURN p;
+```
+
+Everything close to one chat, two steps out:
+
+```cypher
+MATCH p = (c:Conversation)-[:SIMILAR_TO*1..2]-(:Conversation)
+WHERE c.title CONTAINS 'Tugas Akhir'
+RETURN p LIMIT 200;
 ```
 
 Visualize a project or technology and everything connected to it:
