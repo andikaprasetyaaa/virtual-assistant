@@ -197,6 +197,7 @@ class KnowledgeEmbeddingUseCase:
         *,
         min_similarity: float = 0.85,
         top_k: int = 5,
+        note_min_similarity: float = 0.70,
     ) -> ConversationLinkReport:
         """Rebuilds SIMILAR_TO links between all embedded conversations."""
         if not self._graph.is_enabled:
@@ -204,7 +205,7 @@ class KnowledgeEmbeddingUseCase:
         # Chats embedded before conversation vectors existed get theirs from the stored chunks.
         backfilled = await self._graph.backfill_conversation_embeddings()
         linked, links = await self._graph.link_similar_conversations(
-            min_similarity=min_similarity, top_k=top_k
+            min_similarity=min_similarity, top_k=top_k, note_min_similarity=note_min_similarity
         )
         return ConversationLinkReport(
             conversations_linked=linked,

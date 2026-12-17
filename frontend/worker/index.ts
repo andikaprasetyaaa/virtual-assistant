@@ -29,6 +29,7 @@ import {
   verifyTelegramSecret,
 } from './telegram';
 import { handleLiveVoiceWebSocket } from './live';
+import { NoteGraph, mirrorNote, unmirrorNote } from './notes';
 import {
   MEMORY_EMBED_MODEL,
   clearOwnerCookie,
@@ -528,6 +529,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     const content = (body.content || '').trim();
     if (!content) return json({ error: 'content is required' }, 400);
     const row = await repo.addMemory(content.slice(0, 600), body.category || 'fact', Number(body.importance) || 3);
+    if (await isOwnerRequest(request, env)) {
+      await mirrorNote(NoteGraph.fromEnv(env), {
+        id: row.id,
+        kind: 'memory',
+        title: `Catatan (${row.category}): ${row.content.slice(0, 80)}`,
+        content: row.content,
+        category: row.category,
+        createdAt: row.created_at,
+      });
+    }
     return json({ ...row, user_id: 'default', tags: safeJsonArray(row.tags) }, 201);
   }
 
@@ -538,10 +549,22 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       const patch = await readJson<{ content?: string; category?: string; importance?: number }>(request);
       const updated = await repo.updateMemory(memId, patch);
       if (!updated) return json({ error: 'Memory not found' }, 404);
+      if (await isOwnerRequest(request, env)) {
+        await mirrorNote(NoteGraph.fromEnv(env), {
+          id: updated.id,
+          kind: 'memory',
+          title: `Catatan (${updated.category}): ${updated.content.slice(0, 80)}`,
+          content: updated.content,
+          category: updated.category,
+          createdAt: updated.created_at,
+        });
+      }
       return json({ ...updated, user_id: 'default', tags: safeJsonArray(updated.tags) });
     }
     if (method === 'DELETE') {
       const deleted = await repo.deleteMemory(memId);
+      // The archive copy goes with it, whoever deletes, so AuraDB never keeps a note D1 lost.
+      if (deleted) await unmirrorNote(NoteGraph.fromEnv(env), 'memory', memId);
       return json({ deleted }, deleted ? 200 : 404);
     }
   }
@@ -568,6 +591,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     const content = (body.content || '').trim();
     if (!title || !content) return json({ error: 'title and content are required' }, 400);
     const row = await repo.addKnowledge(title.slice(0, 160), content.slice(0, 40_000), body.tags || []);
+    const archived = (await isOwnerRequest(request, env))
+      ? await mirrorNote(NoteGraph.fromEnv(env), {
+          id: row.id,
+          kind: 'knowledge',
+          title: row.title,
+          content: row.content,
+          createdAt: row.updated_at,
+        })
+      : null;
     return json(
       {
         id: row.id,
@@ -577,6 +609,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
         chunk_count: Math.max(1, row.content.split(/\n{2,}/).filter((c) => c.trim()).length),
         preview: row.content.slice(0, 220),
         updated_at: row.updated_at,
+        in_archive: Boolean(archived),
       },
       201,
     );
@@ -590,7 +623,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
 
   const kbMatch = /^\/api\/v1\/knowledge\/([^/]+)$/.exec(path);
   if (kbMatch && method === 'DELETE') {
-    const deleted = await repo.deleteKnowledge(decodeURIComponent(kbMatch[1]));
+    const docId = decodeURIComponent(kbMatch[1]);
+    const deleted = await repo.deleteKnowledge(docId);
+    if (deleted) await unmirrorNote(NoteGraph.fromEnv(env), 'knowledge', docId);
     return json({ deleted }, deleted ? 200 : 404);
   }
 

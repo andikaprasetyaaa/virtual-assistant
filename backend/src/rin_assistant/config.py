@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     # SIMILAR_TO between chats: cosine of their mean chunk vectors (bge-m3: 0.85 = clearly the same topic).
     knowledge_link_min_similarity: float = Field(default=0.85, ge=0.0, le=1.0)
     knowledge_link_top_k: int = Field(default=5, ge=1, le=50)
+    # Links that touch a note Rin saved (source "rin"): a short note vs a whole chat scores lower.
+    knowledge_note_link_min_similarity: float = Field(default=0.70, ge=0.0, le=1.0)
 
     # API Server
     api_host: str = Field(default="0.0.0.0")

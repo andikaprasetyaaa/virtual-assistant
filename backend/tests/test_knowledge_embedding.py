@@ -283,3 +283,23 @@ async def test_similar_chats_are_linked_across_ais(tmp_path: Path) -> None:
         assert (await disabled.link_similar_conversations()).links_written == 0
     finally:
         await db.close()
+
+
+async def test_links_touching_a_rin_note_use_the_note_threshold(tmp_path: Path) -> None:
+    db = AsyncSQLiteDatabase(tmp_path / "notes.db")
+    await db.connect()
+    try:
+        repo = FakeKnowledgeGraphRepository(enabled=True)
+        uc = KnowledgeEmbeddingUseCase(repo, HashingEmbedder(), SQLiteIngestionCheckpointRepository(db))
+        side = math.sqrt(1 - 0.75**2)
+        repo.conversations = {
+            "chatgpt:a": {"source_ai": "chatgpt", "title": "a", "embedding": [1.0, 0.0, 0.0]},
+            "chatgpt:b": {"source_ai": "chatgpt", "title": "b", "embedding": [0.75, 0.0, side]},
+            "rin:knowledge-n": {"source_ai": "rin", "title": "n", "embedding": [0.75, side, 0.0]},
+        }
+        # Two chats at 0.75 stay apart; a note at 0.75 to a chat is linked.
+        report = await uc.link_similar_conversations(min_similarity=0.85, top_k=5, note_min_similarity=0.70)
+        assert set(repo.links) == {("chatgpt:a", "rin:knowledge-n")}
+        assert report.links_written == 1
+    finally:
+        await db.close()

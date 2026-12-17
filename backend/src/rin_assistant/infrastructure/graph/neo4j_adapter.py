@@ -106,7 +106,9 @@ class NullKnowledgeGraphRepository(KnowledgeGraphRepository):
     async def backfill_conversation_embeddings(self) -> int:
         return 0
 
-    async def link_similar_conversations(self, *, min_similarity: float, top_k: int) -> tuple[int, int]:
+    async def link_similar_conversations(
+        self, *, min_similarity: float, top_k: int, note_min_similarity: float | None = None
+    ) -> tuple[int, int]:
         return 0, 0
 
 
@@ -570,9 +572,12 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                 filled += len(rows)
         return filled
 
-    async def link_similar_conversations(self, *, min_similarity: float, top_k: int) -> tuple[int, int]:
+    async def link_similar_conversations(
+        self, *, min_similarity: float, top_k: int, note_min_similarity: float | None = None
+    ) -> tuple[int, int]:
         if not self.is_enabled:
             return 0, 0
+        note_min = min_similarity if note_min_similarity is None else note_min_similarity
         driver = self._ensure_driver()
         async with driver.session(
             database=self._settings.neo4j_database,
@@ -598,7 +603,9 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                         CALL db.index.vector.queryNodes('{CONVERSATION_VECTOR_INDEX}', $k, a.embedding)
                         YIELD node AS b, score
                         WITH a, b, 2 * score - 1 AS sim
-                        WHERE b <> a AND sim >= $min_sim
+                        WHERE b <> a
+                          AND sim >= CASE WHEN a.source_ai = 'rin' OR b.source_ai = 'rin'
+                                          THEN $note_min_sim ELSE $min_sim END
                         WITH CASE WHEN a.conv_key < b.conv_key THEN a ELSE b END AS x,
                              CASE WHEN a.conv_key < b.conv_key THEN b ELSE a END AS y, sim
                         MERGE (x)-[r:SIMILAR_TO]->(y)
@@ -607,6 +614,7 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                         keys=keys[start : start + 200],
                         k=top_k + 1,
                         min_sim=min_similarity,
+                        note_min_sim=note_min,
                     )
                 ).consume()
             res = await session.run(

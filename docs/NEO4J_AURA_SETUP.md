@@ -136,7 +136,8 @@ unlinked.
 ```
 
 `KNOWLEDGE_LINK_MIN_SIMILARITY` and `KNOWLEDGE_LINK_TOP_K` set the defaults; `--no-link` skips the
-step after embedding. `similarity` is the plain cosine. Neo4j's own vector index score is
+step after embedding. Links that touch a note Rin saved (below) use `KNOWLEDGE_NOTE_LINK_MIN_SIMILARITY`
+(0.70): a short note never gets as close to a whole chat's mean vector as two chats on one topic do. `similarity` is the plain cosine. Neo4j's own vector index score is
 `(1 + cosine) / 2`, so 0.85 here is 0.925 there.
 
 ### Online (Cloudflare Worker)
@@ -155,6 +156,16 @@ npx wrangler secret put NEO4J_URI         # plus NEO4J_USERNAME, NEO4J_PASSWORD,
   a `search_past_chats` tool she calls when you bring up something from before. Each call also starts
   with the last 20 messages of the session, so it carries on from the previous chat or call.
 - Without the key, Rin says the archive is locked instead of guessing.
+- **What you tell Rin to remember or learn goes into the archive too.** `remember` / `remember_fact`
+  (short personal facts) and `save_knowledge` (explanations, how-tos, project notes, pasted text) are
+  stored in D1 as before, and for the owner they are also written to AuraDB as
+  `(:Conversation:Note {source_ai: 'rin', data_kind: 'memory'|'knowledge'})` with embedded chunks,
+  linked `SIMILAR_TO` to related chats right away. Cockpit edits and deletes of memories and knowledge
+  docs follow them there. Guests' saves stay in D1 only.
+
+```cypher
+MATCH p = (n:Note)-[:SIMILAR_TO]-(:Conversation) RETURN p;
+```
 - Telegram: only chats listed in `TELEGRAM_CHAT_IDS` get past-chat context.
 - API: `GET /api/v1/memory/search?q=...` with header `X-Rin-Key: <key>`; `GET /api/v1/memory/status`.
 

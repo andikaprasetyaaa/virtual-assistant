@@ -266,7 +266,10 @@ class FakeKnowledgeGraphRepository(KnowledgeGraphRepository):
                 filled += 1
         return filled
 
-    async def link_similar_conversations(self, *, min_similarity: float, top_k: int) -> tuple[int, int]:
+    async def link_similar_conversations(
+        self, *, min_similarity: float, top_k: int, note_min_similarity: float | None = None
+    ) -> tuple[int, int]:
+        note_min = min_similarity if note_min_similarity is None else note_min_similarity
         vecs = {k: c["embedding"] for k, c in self.conversations.items() if c.get("embedding")}
         self.links = {}
         for a, va in vecs.items():
@@ -274,7 +277,8 @@ class FakeKnowledgeGraphRepository(KnowledgeGraphRepository):
                 ((cosine_similarity(va, vb), b) for b, vb in vecs.items() if b != a), reverse=True
             )[:top_k]
             for sim, b in nearest:
-                if sim >= min_similarity:
+                is_note = a.startswith("rin:") or b.startswith("rin:")
+                if sim >= (note_min if is_note else min_similarity):
                     self.links[(min(a, b), max(a, b))] = round(sim, 4)
         linked = {key for pair in self.links for key in pair}
         return len(linked), len(self.links)

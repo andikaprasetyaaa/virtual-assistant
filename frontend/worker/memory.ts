@@ -125,7 +125,8 @@ export function formatMemoryForModel(hits: MemoryChunkHit[], maxChars = 700): st
       const date = h.started_at ? h.started_at.slice(0, 10) : 'tanpa tanggal';
       const text = h.text.replace(/\s+/g, ' ').trim();
       const body = text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
-      return `- [${h.source_ai} · ${date} · "${h.title}" · relevance ${h.score.toFixed(2)}] ${body}`;
+      const source = h.source_ai === 'rin' ? 'catatan yang Andika simpan ke Rin' : h.source_ai;
+      return `- [${source} · ${date} · "${h.title}" · relevance ${h.score.toFixed(2)}] ${body}`;
     })
     .join('\n');
 }

@@ -95,7 +95,11 @@ async def _link(uc: KnowledgeEmbeddingUseCase, settings: Settings, args: argpars
     )
     top_k = args.link_top if args.link_top is not None else settings.knowledge_link_top_k
     print(f"Linking similar chats (cosine >= {min_similarity}, top {top_k} each)…")
-    report = await uc.link_similar_conversations(min_similarity=min_similarity, top_k=top_k)
+    report = await uc.link_similar_conversations(
+        min_similarity=min_similarity,
+        top_k=top_k,
+        note_min_similarity=settings.knowledge_note_link_min_similarity,
+    )
     backfill = f" · {report.vectors_backfilled} chat vectors backfilled" if report.vectors_backfilled else ""
     print(
         f"[LINK] {report.links_written} SIMILAR_TO links between {report.conversations_linked} chats{backfill}"
