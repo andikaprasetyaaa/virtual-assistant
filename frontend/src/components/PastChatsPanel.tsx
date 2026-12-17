@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Lock, MessagesSquare, Search, Unlock } from 'lucide-react';
+import { GraduationCap, KeyRound, Lock, MessagesSquare, Search, Unlock } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
-import type { PastChatHit, PastChatMemoryStatus } from '../types/graph';
+import type { PastChatHit, PastChatMemoryStatus, ReflectionRun } from '../types/graph';
+
+function reflectionSummary(run: ReflectionRun): string {
+  const when = new Date(run.ran_at).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+  if (run.sessions === 0) return `${when} · belum ada obrolan baru untuk dipelajari`;
+  return `${when} · ${run.sessions} obrolan, ${run.messages} pesan → ${run.facts} fakta, ${run.lessons} pelajaran, ${run.knowledge} pengetahuan, ${run.journals} jurnal${run.skipped ? ` (${run.skipped} sudah diketahui, dilewati)` : ''}`;
+}
 
 const SOURCE_STYLE: Record<string, string> = {
   chatgpt: 'border-emerald-400/40 text-emerald-200',
@@ -24,6 +30,7 @@ export const PastChatsPanel: React.FC = () => {
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [learning, setLearning] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -57,6 +64,19 @@ export const PastChatsPanel: React.FC = () => {
     await apiClient.lockPastChats().catch(() => undefined);
     setHits(null);
     await refresh();
+  };
+
+  const learnNow = async () => {
+    setLearning(true);
+    setError(null);
+    try {
+      await apiClient.reflectNow();
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLearning(false);
+    }
   };
 
   const search = async (ev: React.FormEvent) => {
@@ -106,6 +126,33 @@ export const PastChatsPanel: React.FC = () => {
         </p>
         {sources && <p className="text-[10px] text-slate-500">{sources}</p>}
       </div>
+
+      {status?.unlocked && (
+        <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3 text-[11px] text-slate-300">
+          <div className="flex items-center justify-between gap-2">
+            <p className="flex items-center gap-1.5 font-semibold text-white">
+              <GraduationCap className="h-3.5 w-3.5" />
+              Belajar sendiri
+            </p>
+            <button
+              type="button"
+              onClick={learnNow}
+              disabled={learning}
+              className="rounded-lg bg-white/10 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-white hover:text-zinc-950 disabled:opacity-50 cursor-pointer"
+            >
+              {learning ? 'Sedang belajar…' : 'Belajar sekarang'}
+            </button>
+          </div>
+          <p className="mt-1">
+            {status.last_reflection
+              ? reflectionSummary(status.last_reflection)
+              : 'Tiap malam pukul 03.17 WITA Rin membaca obrolannya denganmu dan menyimpan fakta, pelajaran dan pengetahuan baru.'}
+          </p>
+          {status.last_reflection?.error && (
+            <p className="mt-1 text-[10px] text-amber-300">{status.last_reflection.error}</p>
+          )}
+        </div>
+      )}
 
       {status && !status.configured && (
         <p className="rounded-2xl border border-amber-400/30 bg-amber-950/20 p-3 text-[11px] text-amber-200">

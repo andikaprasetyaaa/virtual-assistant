@@ -19,6 +19,7 @@ import type {
   GraphStatsResponse,
   GraphSubgraphResponse,
   PastChatMemoryStatus,
+  ReflectionRun,
   PastChatSearchResponse,
 } from '../types/graph';
 
@@ -324,6 +325,9 @@ export const apiClient = {
     request<{ unlocked: boolean }>('/api/v1/access/unlock', { method: 'POST', body: JSON.stringify({ key }) }),
 
   lockPastChats: () => request<{ unlocked: boolean }>('/api/v1/access/lock', { method: 'POST' }),
+
+  /** Run self-learning now over the owner's recent conversations (owner only). */
+  reflectNow: () => request<ReflectionRun>('/api/v1/memory/reflect', { method: 'POST' }),
 
   searchPastChats: (q: string, sourceAi?: string | null) => {
     const qs = new URLSearchParams({ q, limit: '8' });

@@ -121,6 +121,26 @@ export interface PastChatMemoryStatus {
   chunk_count: number;
   embedded_conversation_count: number;
   sources: Record<string, number>;
+  /** Latest self-learning run; only sent to the owner. */
+  last_reflection?: ReflectionRun | null;
+}
+
+/** One self-learning run: Rin reflecting on her conversations with Andika. */
+export interface ReflectionRun {
+  id: string;
+  ran_at: string;
+  trigger: string;
+  sessions: number;
+  messages: number;
+  facts: number;
+  lessons: number;
+  knowledge: number;
+  journals: number;
+  skipped: number;
+  archived: number;
+  archive_alive: number;
+  engine: string | null;
+  error: string | null;
 }
 
 export interface PastChatHit {

@@ -171,6 +171,38 @@ MATCH p = (n:Note)-[:SIMILAR_TO]-(:Conversation) RETURN p;
 
 Without `RIN_ACCESS_KEY` the memory stays locked and Rin works as before.
 
+### Self-learning (nightly reflection)
+
+Rin also learns from her conversations with you without being told to. Every night at 03:17 WITA
+(cron `17 19 * * *`, `worker/reflection.ts`), and whenever you press **Belajar sekarang** in Cockpit →
+Brain → Chat AI, she re-reads the owner's sessions from where the last run stopped (web chat, voice
+calls and the allow-listed Telegram chat; never guests' sessions) and saves:
+
+| What | Where | Example |
+| --- | --- | --- |
+| Facts about you | D1 memory (preference, habit, goal, …), mirrored to AuraDB | "Dika memakai dataset Liputan6 …" |
+| Lessons: your corrections | D1 memory, category `lesson`, importance 5; every chat and call prompt tells Rin to follow them | "Kalau Dika tanya hal teknis, jawab maksimal 3 kalimat dulu" |
+| Knowledge worth keeping | D1 knowledge doc tagged `auto-belajar`, mirrored to AuraDB | project details, how-tos |
+| A summary of the conversation | AuraDB journal note `rin:journal-<session>-<time>`, linked `SIMILAR_TO` | "Obrolan dengan Rin 2026-12-17: …" |
+
+- Brain: `REFLECTION_PROVIDER` (`deepseek` by default, Gemini as fallback; `gemini` flips it).
+- Repeats are filtered three ways: the brain sees what is already stored; new memories are compared by
+  meaning (bge-m3: ≥ 0.92 dropped, 0.80–0.92 judged by the brain, since rewordings and different rules
+  both score about 0.90); new knowledge is dropped when 65%+ of its words are in a stored doc.
+- Messages newer than 20 minutes wait for the next run, so a conversation is not cut mid-way. If a brain
+  call fails, that stretch is retried next time.
+- Each run sends AuraDB one query, which keeps the Free instance from pausing after 3 idle days.
+- Runs are logged in D1 `reflection_runs`; the latest shows in Cockpit (owner only) and in
+  `GET /api/v1/memory/status` as `last_reflection`. Run one by hand with
+  `POST /api/v1/memory/reflect` (header `X-Rin-Key`).
+
+```cypher
+MATCH (j:Note {data_kind: 'journal'}) RETURN j.title, j.summary ORDER BY j.started_at DESC LIMIT 10;
+```
+
+Migration `worker/migrations/0003_reflection.sql` must be applied once (CI does not run migrations):
+`npx wrangler d1 migrations apply rin-db --remote`.
+
 ## 6. Useful Cypher Queries in Neo4j Aura Console
 
 Find entities that appear across **multiple AI platforms** (e.g., discussed in both ChatGPT and Claude):

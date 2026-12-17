@@ -96,10 +96,61 @@ export interface MessageRow {
   created_at: string;
 }
 
+export interface ReflectionRunRow {
+  id: string;
+  ran_at: string;
+  trigger: string;
+  sessions: number;
+  messages: number;
+  facts: number;
+  lessons: number;
+  knowledge: number;
+  journals: number;
+  /** Facts, lessons and knowledge left out because they restate something already stored. */
+  skipped: number;
+  /** Notes written to the AuraDB archive this run. */
+  archived: number;
+  /** 1 when AuraDB answered (the daily query also keeps the Free instance from pausing). */
+  archive_alive: number;
+  engine: string | null;
+  error: string | null;
+}
+
 const STATUSES: readonly TicketStatus[] = ['backlog', 'todo', 'in_progress', 'blocked', 'done', 'cancelled'];
 
 function toSubtask(r: SubtaskRow): Subtask {
   return { ...r, is_done: r.is_done === 1 };
+}
+
+/** Lower-cased words of 2+ letters/digits, punctuation dropped. */
+export function textTokens(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 1),
+  );
+}
+
+/**
+ * The stored memory that says the same thing as `content`, if any: same text, or word overlap
+ * (Jaccard) of 0.72 within a category, 0.85 across categories.
+ */
+export function duplicateMemory(existing: MemoryRow[], content: string, category: string): MemoryRow | null {
+  const incomingLower = content.trim().toLowerCase();
+  const incomingTokens = textTokens(content);
+  for (const m of existing) {
+    if (m.content.trim().toLowerCase() === incomingLower) return m;
+    if (incomingTokens.size === 0) continue;
+    const curTokens = textTokens(m.content);
+    let inter = 0;
+    for (const t of incomingTokens) if (curTokens.has(t)) inter += 1;
+    const union = new Set([...incomingTokens, ...curTokens]).size;
+    const jaccard = union > 0 ? inter / union : 0;
+    if (jaccard >= (m.category === category ? 0.72 : 0.85)) return m;
+  }
+  return null;
 }
 
 export class Repo {
@@ -584,38 +635,15 @@ export class Repo {
     const ts = nowIso();
 
     // Smart deduplication: upsert existing semantically-equivalent memory instead of duplicating!
-    const existing = await this.listMemories();
-    const normTokens = (s: string) =>
-      new Set(
-        s
-          .toLowerCase()
-          .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-          .split(/\s+/)
-          .filter((w) => w.length > 1),
-      );
-    const incomingLower = cleaned.toLowerCase();
-    const incomingTokens = normTokens(cleaned);
-
-    for (const m of existing) {
-      const curLower = m.content.trim().toLowerCase();
-      let isDuplicate = curLower === incomingLower;
-      if (!isDuplicate && incomingTokens.size > 0) {
-        const curTokens = normTokens(m.content);
-        let inter = 0;
-        for (const t of incomingTokens) if (curTokens.has(t)) inter += 1;
-        const union = new Set([...incomingTokens, ...curTokens]).size;
-        const jaccard = union > 0 ? inter / union : 0;
-        isDuplicate = jaccard >= (m.category === category ? 0.72 : 0.85);
-      }
-      if (isDuplicate) {
-        const mergedContent = cleaned.length >= m.content.length ? cleaned : m.content;
-        const mergedImp = Math.max(m.importance, imp);
-        await this.db
-          .prepare('UPDATE memories SET content = ?2, category = ?3, importance = ?4, updated_at = ?5 WHERE id = ?1')
-          .bind(m.id, mergedContent, category || m.category, mergedImp, ts)
-          .run();
-        return (await this.db.prepare('SELECT * FROM memories WHERE id = ?1').bind(m.id).first<MemoryRow>())!;
-      }
+    const m = duplicateMemory(await this.listMemories(), cleaned, category);
+    if (m) {
+      const mergedContent = cleaned.length >= m.content.length ? cleaned : m.content;
+      const mergedImp = Math.max(m.importance, imp);
+      await this.db
+        .prepare('UPDATE memories SET content = ?2, category = ?3, importance = ?4, updated_at = ?5 WHERE id = ?1')
+        .bind(m.id, mergedContent, category || m.category, mergedImp, ts)
+        .run();
+      return (await this.db.prepare('SELECT * FROM memories WHERE id = ?1').bind(m.id).first<MemoryRow>())!;
     }
 
     const id = newId();
@@ -626,6 +654,57 @@ export class Repo {
       .bind(id, category, cleaned, imp, source, ts)
       .run();
     return (await this.db.prepare('SELECT * FROM memories WHERE id = ?1').bind(id).first<MemoryRow>())!;
+  }
+
+  /**
+   * Several memories in one D1 batch, deduplicated against `existing` and each other with the same
+   * rule as addMemory. Reflection uses it to stay inside the Workers Free per-invocation query cap.
+   */
+  async addMemories(
+    items: Array<{ content: string; category: string; importance: number }>,
+    source: string,
+    existing: MemoryRow[],
+  ): Promise<MemoryRow[]> {
+    const ts = nowIso();
+    const pool = [...existing];
+    const stmts: D1PreparedStatement[] = [];
+    for (const item of items) {
+      const cleaned = item.content.trim().slice(0, 600);
+      if (!cleaned) continue;
+      const imp = Math.max(1, Math.min(5, item.importance));
+      const dup = duplicateMemory(pool, cleaned, item.category);
+      if (dup) {
+        const merged: MemoryRow = {
+          ...dup,
+          content: cleaned.length >= dup.content.length ? cleaned : dup.content,
+          category: item.category || dup.category,
+          importance: Math.max(dup.importance, imp),
+          updated_at: ts,
+        };
+        stmts.push(
+          this.db
+            .prepare(
+              'UPDATE memories SET content = ?2, category = ?3, importance = ?4, updated_at = ?5 WHERE id = ?1 RETURNING *',
+            )
+            .bind(merged.id, merged.content, merged.category, merged.importance, ts),
+        );
+        pool[pool.indexOf(dup)] = merged;
+      } else {
+        const id = newId();
+        stmts.push(
+          this.db
+            .prepare(
+              "INSERT INTO memories (id, category, content, importance, tags, source, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6, ?6) RETURNING *",
+            )
+            .bind(id, item.category, cleaned, imp, source, ts),
+        );
+        pool.push({ id, category: item.category, content: cleaned, importance: imp, tags: '[]', source, created_at: ts, updated_at: ts });
+      }
+    }
+    if (stmts.length === 0) return [];
+    const rows = (await this.db.batch<MemoryRow>(stmts)).flatMap((r) => r.results ?? []);
+    // One row per memory: a memory merged twice in the batch comes back twice.
+    return [...new Map(rows.map((r) => [r.id, r])).values()];
   }
 
   async updateMemory(
@@ -663,6 +742,18 @@ export class Repo {
     return (await this.db.prepare('SELECT * FROM knowledge_docs WHERE id = ?1').bind(id).first<KnowledgeRow>())!;
   }
 
+  /** Several knowledge docs in one D1 batch (reflection). */
+  async addKnowledgeDocs(docs: Array<{ title: string; content: string; tags: string[] }>): Promise<KnowledgeRow[]> {
+    if (docs.length === 0) return [];
+    const ts = nowIso();
+    const stmts = docs.map((d) =>
+      this.db
+        .prepare('INSERT INTO knowledge_docs (id, title, content, tags, updated_at) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING *')
+        .bind(newId(), d.title, d.content, JSON.stringify(d.tags), ts),
+    );
+    return (await this.db.batch<KnowledgeRow>(stmts)).flatMap((r) => r.results ?? []);
+  }
+
   async deleteKnowledge(id: string): Promise<boolean> {
     const r = await this.db.prepare('DELETE FROM knowledge_docs WHERE id = ?1').bind(id).run();
     return (r.meta.changes ?? 0) > 0;
@@ -684,6 +775,87 @@ export class Repo {
       .bind(sessionId, limit)
       .all<MessageRow>();
     return results.reverse();
+  }
+
+  // ---------- Reflection (Rin learning from her own conversations) ----------
+  /** Records that the owner used this session; reflection learns only from such sessions. */
+  async markOwnerSession(sessionId: string): Promise<void> {
+    const ts = nowIso();
+    await this.db
+      .prepare(
+        'INSERT INTO owner_sessions (session_id, first_seen, last_seen) VALUES (?1, ?2, ?2) ON CONFLICT(session_id) DO UPDATE SET last_seen = ?2',
+      )
+      .bind(sessionId, ts)
+      .run();
+  }
+
+  /** Owner sessions with messages not yet reflected on, up to `untilIso`; `since` is where to resume. */
+  async sessionsToReflect(untilIso: string, limit: number): Promise<Array<{ session_id: string; since: string }>> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT o.session_id AS session_id,
+                CASE WHEN r.reflected_until IS NULL OR r.reflected_until < o.first_seen THEN o.first_seen
+                     ELSE r.reflected_until END AS since
+         FROM owner_sessions o LEFT JOIN reflections r ON r.session_id = o.session_id
+         WHERE EXISTS (
+           SELECT 1 FROM messages m
+           WHERE m.session_id = o.session_id
+             AND m.created_at > CASE WHEN r.reflected_until IS NULL OR r.reflected_until < o.first_seen THEN o.first_seen
+                                     ELSE r.reflected_until END
+             AND m.created_at <= ?1)
+         ORDER BY o.last_seen DESC LIMIT ?2`,
+      )
+      .bind(untilIso, limit)
+      .all<{ session_id: string; since: string }>();
+    return results;
+  }
+
+  async messagesBetween(sessionId: string, sinceIso: string, untilIso: string, limit: number): Promise<MessageRow[]> {
+    const { results } = await this.db
+      .prepare(
+        'SELECT * FROM messages WHERE session_id = ?1 AND created_at > ?2 AND created_at <= ?3 ORDER BY created_at ASC LIMIT ?4',
+      )
+      .bind(sessionId, sinceIso, untilIso, limit)
+      .all<MessageRow>();
+    return results;
+  }
+
+  async setReflectedUntil(sessionId: string, untilIso: string): Promise<void> {
+    await this.db
+      .prepare(
+        'INSERT INTO reflections (session_id, reflected_until, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(session_id) DO UPDATE SET reflected_until = ?2, updated_at = ?3',
+      )
+      .bind(sessionId, untilIso, nowIso())
+      .run();
+  }
+
+  async logReflectionRun(run: ReflectionRunRow): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO reflection_runs (id, ran_at, trigger, sessions, messages, facts, lessons, knowledge, journals, skipped, archived, archive_alive, engine, error)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
+      )
+      .bind(
+        run.id,
+        run.ran_at,
+        run.trigger,
+        run.sessions,
+        run.messages,
+        run.facts,
+        run.lessons,
+        run.knowledge,
+        run.journals,
+        run.skipped,
+        run.archived,
+        run.archive_alive,
+        run.engine,
+        run.error,
+      )
+      .run();
+  }
+
+  async lastReflectionRun(): Promise<ReflectionRunRow | null> {
+    return this.db.prepare('SELECT * FROM reflection_runs ORDER BY ran_at DESC LIMIT 1').first<ReflectionRunRow>();
   }
 
   private toTicket(r: TicketRow, subtasks: Subtask[]): Ticket {

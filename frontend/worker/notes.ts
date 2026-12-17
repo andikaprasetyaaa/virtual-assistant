@@ -9,14 +9,16 @@
  *
  * Only the owner's saves are mirrored: the archive is private and must not take writes from guests.
  */
-import { MEMORY_EMBED_MODEL } from './memory';
+import { MEMORY_EMBED_MODEL, embedTexts } from './memory';
 import { Neo4jEdgeClient } from './neo4j';
+import type { KnowledgeRow, MemoryRow } from './repo';
 
 export const NOTE_SOURCE = 'rin';
-export type NoteKind = 'memory' | 'knowledge';
+/** memory: a D1 memory row · knowledge: a D1 knowledge doc · journal: a reflection summary (archive only). */
+export type NoteKind = 'memory' | 'knowledge' | 'journal';
 
 export interface NoteInput {
-  /** The D1 row id (memories.id or knowledge_docs.id). */
+  /** The D1 row id (memories.id or knowledge_docs.id); for a journal, session and time. */
   id: string;
   kind: NoteKind;
   title: string;
@@ -41,6 +43,24 @@ const NOTE_LINK_MIN_SIMILARITY = 0.7;
 const LINK_TOP_K = 5;
 const CONVERSATION_VECTOR_INDEX = 'rin_conversation_embedding';
 const SAVE_TIMEOUT_MS = 12_000;
+const BATCH_TIMEOUT_MS = 30_000;
+/** Workers AI takes at most 100 texts per bge-m3 call. */
+const EMBED_BATCH = 96;
+
+export function memoryNoteInput(row: MemoryRow): NoteInput {
+  return {
+    id: row.id,
+    kind: 'memory',
+    title: `Catatan (${row.category}): ${row.content.slice(0, 80)}`,
+    content: row.content,
+    category: row.category,
+    createdAt: row.created_at,
+  };
+}
+
+export function knowledgeNoteInput(doc: KnowledgeRow): NoteInput {
+  return { id: doc.id, kind: 'knowledge', title: doc.title, content: doc.content, createdAt: doc.updated_at };
+}
 
 export function noteKey(kind: NoteKind, id: string): string {
   return `${NOTE_SOURCE}:${kind}-${id}`;
@@ -104,105 +124,120 @@ export class NoteGraph {
     return env.AI && neo4j ? new NoteGraph(env.AI, neo4j) : null;
   }
 
-  private async embed(texts: string[]): Promise<number[][]> {
-    const out = (await this.ai.run(MEMORY_EMBED_MODEL, { text: texts })) as { data?: number[][] };
-    const data = out?.data ?? [];
-    if (data.length !== texts.length) throw new Error(`embedding returned ${data.length} of ${texts.length} vectors`);
-    return data;
+  private embed(texts: string[]): Promise<number[][]> {
+    return embedTexts(this.ai, texts, EMBED_BATCH);
   }
 
   /** Writes (or rewrites) the note and links it to its nearest chats. */
-  save(note: NoteInput): Promise<NoteSaveResult> {
-    return withTimeout(this.write(note), SAVE_TIMEOUT_MS, 'note save');
+  async save(note: NoteInput): Promise<NoteSaveResult> {
+    const [result] = await withTimeout(this.writeMany([note]), SAVE_TIMEOUT_MS, 'note save');
+    return result;
   }
 
-  private async write(note: NoteInput): Promise<NoteSaveResult> {
-    const key = noteKey(note.kind, note.id);
-    const title = note.title.trim().slice(0, 160) || 'Catatan Rin';
-    const texts = splitNote(note.content);
-    if (texts.length === 0) throw new Error('note is empty');
-    const vectors = await this.embed(texts.map((t) => embeddingInput(title, t)));
-    const createdAt = note.createdAt && Number.isFinite(Date.parse(note.createdAt)) ? note.createdAt : new Date().toISOString();
+  /** Same as `save` for several notes, in one embedding call and two queries. */
+  saveMany(notes: NoteInput[]): Promise<NoteSaveResult[]> {
+    return notes.length ? withTimeout(this.writeMany(notes), BATCH_TIMEOUT_MS, 'note batch save') : Promise.resolve([]);
+  }
 
+  private async writeMany(notes: NoteInput[]): Promise<NoteSaveResult[]> {
+    const prepared = notes.map((note) => {
+      const title = note.title.trim().slice(0, 160) || 'Catatan Rin';
+      const texts = splitNote(note.content);
+      if (texts.length === 0) throw new Error(`note ${note.kind}-${note.id} is empty`);
+      const createdAt =
+        note.createdAt && Number.isFinite(Date.parse(note.createdAt)) ? note.createdAt : new Date().toISOString();
+      return { note, key: noteKey(note.kind, note.id), title, texts, createdAt };
+    });
+    const vectors = await this.embed(prepared.flatMap((p) => p.texts.map((t) => embeddingInput(p.title, t))));
+    let pos = 0;
+    const rows = prepared.map((p) => {
+      const vecs = vectors.slice(pos, pos + p.texts.length);
+      pos += p.texts.length;
+      return {
+        key: p.key,
+        external_id: `${p.note.kind}-${p.note.id}`,
+        title: p.title,
+        summary: p.note.content.replace(/\s+/g, ' ').trim().slice(0, 300),
+        kind: p.note.kind,
+        category: p.note.category ?? null,
+        created_at: p.createdAt,
+        conv_vec: meanUnitVector(vecs),
+        chunks: p.texts.map((text, idx) => ({ idx, text, vec: vecs[idx] })),
+      };
+    });
+
+    // Old chunks and old links go first, so a rewritten note never keeps stale ones.
     await this.neo4j.run(
       `
+      UNWIND $notes AS n
       MERGE (s:AISource {name: $source})
-      MERGE (c:Conversation {conv_key: $key})
-      ON CREATE SET c.created_at = datetime($created_at)
+      MERGE (c:Conversation {conv_key: n.key})
+      ON CREATE SET c.created_at = datetime(n.created_at)
       SET c:Note,
-          c.external_id = $external_id,
+          c.external_id = n.external_id,
           c.source_ai = $source,
-          c.title = $title,
-          c.summary = $summary,
-          c.data_kind = $kind,
-          c.category = $category,
+          c.title = n.title,
+          c.summary = n.summary,
+          c.data_kind = n.kind,
+          c.category = n.category,
           c.is_dummy = false,
-          c.started_at = datetime($created_at),
+          c.started_at = datetime(n.created_at),
           c.last_message_at = datetime(),
           c.message_count = 1,
-          c.chunk_count = size($chunks),
+          c.chunk_count = size(n.chunks),
           c.embedding_model = $model,
           c.embedded_at = datetime(),
           c.updated_at = datetime()
       MERGE (c)-[:FROM_SOURCE]->(s)
-      WITH c
-      CALL db.create.setNodeVectorProperty(c, 'embedding', [x IN $conv_vec | toFloat(x)])
-      WITH c
+      WITH c, n
+      CALL db.create.setNodeVectorProperty(c, 'embedding', [x IN n.conv_vec | toFloat(x)])
+      WITH c, n
       OPTIONAL MATCH (c)-[:HAS_CHUNK]->(old:Chunk)
-      WITH c, collect(old) AS olds
+      WITH c, n, collect(old) AS olds
       FOREACH (o IN olds | DETACH DELETE o)
-      WITH c
-      UNWIND $chunks AS ch
+      WITH c, n
+      OPTIONAL MATCH (c)-[l:SIMILAR_TO]-()
+      WITH c, n, collect(l) AS links
+      FOREACH (l IN links | DELETE l)
+      WITH c, n
+      UNWIND n.chunks AS ch
       CREATE (k:Chunk {
-        chunk_key: $key + '#' + toString(ch.idx),
-        conv_key: $key,
+        chunk_key: n.key + '#' + toString(ch.idx),
+        conv_key: n.key,
         source_ai: $source,
-        title: $title,
+        title: n.title,
         idx: ch.idx,
         text: ch.text,
-        started_at: datetime($created_at),
+        started_at: datetime(n.created_at),
         embedding_model: $model
       })
       CREATE (c)-[:HAS_CHUNK]->(k)
       WITH k, ch
       CALL db.create.setNodeVectorProperty(k, 'embedding', [x IN ch.vec | toFloat(x)])
       `,
-      {
-        source: NOTE_SOURCE,
-        key,
-        external_id: `${note.kind}-${note.id}`,
-        title,
-        summary: note.content.replace(/\s+/g, ' ').trim().slice(0, 300),
-        kind: note.kind,
-        category: note.category ?? null,
-        created_at: createdAt,
-        model: MEMORY_EMBED_MODEL,
-        conv_vec: meanUnitVector(vectors),
-        chunks: texts.map((text, idx) => ({ idx, text, vec: vectors[idx] })),
-      },
+      { source: NOTE_SOURCE, model: MEMORY_EMBED_MODEL, notes: rows },
     );
 
     // Vector index scores are (1 + cosine) / 2; links keep the plain cosine, pointing from the
     // smaller conv_key to the larger, like the backend's full rebuild.
     const linked = await this.neo4j.run(
       `
-      MATCH (a:Conversation {conv_key: $key})
-      OPTIONAL MATCH (a)-[old:SIMILAR_TO]-()
-      DELETE old
-      WITH DISTINCT a
+      UNWIND $keys AS key
+      MATCH (a:Conversation {conv_key: key})
       CALL db.index.vector.queryNodes('${CONVERSATION_VECTOR_INDEX}', $k, a.embedding)
       YIELD node AS b, score
-      WITH a, b, 2 * score - 1 AS sim
+      WITH key, a, b, 2 * score - 1 AS sim
       WHERE b <> a AND sim >= $min_sim
-      WITH CASE WHEN a.conv_key < b.conv_key THEN a ELSE b END AS x,
+      WITH key, CASE WHEN a.conv_key < b.conv_key THEN a ELSE b END AS x,
            CASE WHEN a.conv_key < b.conv_key THEN b ELSE a END AS y, sim
       MERGE (x)-[r:SIMILAR_TO]->(y)
       SET r.similarity = round(sim, 4), r.linked_at = datetime()
-      RETURN count(r) AS links
+      RETURN key, count(r) AS links
       `,
-      { key, k: LINK_TOP_K + 1, min_sim: NOTE_LINK_MIN_SIMILARITY },
+      { keys: rows.map((r) => r.key), k: LINK_TOP_K + 1, min_sim: NOTE_LINK_MIN_SIMILARITY },
     );
-    return { conv_key: key, chunks: texts.length, links: Number(linked[0]?.links ?? 0) };
+    const links = new Map(linked.map((r) => [String(r.key), Number(r.links ?? 0)]));
+    return rows.map((r) => ({ conv_key: r.key, chunks: r.chunks.length, links: links.get(r.key) ?? 0 }));
   }
 
   /** Removes the note and its chunks; true when it existed. */
@@ -232,6 +267,17 @@ export async function mirrorNote(notes: NoteGraph | null, note: NoteInput): Prom
     return await notes.save(note);
   } catch (err) {
     console.warn(JSON.stringify({ message: 'note_mirror_failed', kind: note.kind, error: err instanceof Error ? err.message : String(err) }));
+    return null;
+  }
+}
+
+/** Batch version of `mirrorNote`; null when the archive is off or the write failed. */
+export async function mirrorNotes(notes: NoteGraph | null, items: NoteInput[]): Promise<NoteSaveResult[] | null> {
+  if (!notes || items.length === 0) return null;
+  try {
+    return await notes.saveMany(items);
+  } catch (err) {
+    console.warn(JSON.stringify({ message: 'note_batch_mirror_failed', count: items.length, error: err instanceof Error ? err.message : String(err) }));
     return null;
   }
 }

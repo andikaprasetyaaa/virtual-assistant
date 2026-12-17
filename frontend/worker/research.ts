@@ -57,7 +57,9 @@ export function researchConfig(env: Env): ResearchConfig {
   return {
     gemini: googleKey ? new GeminiClient(googleKey) : null,
     geminiModel: env.CHAT_MODEL || 'gemini-3.1-flash-lite',
-    deepseek: deepseekKey ? new DeepSeekClient(deepseekKey, env.DEEPSEEK_MODEL?.trim() || DEFAULT_DEEPSEEK_MODEL) : null,
+    deepseek: deepseekKey
+      ? new DeepSeekClient(deepseekKey, env.DEEPSEEK_MODEL?.trim() || DEFAULT_DEEPSEEK_MODEL, env.DEEPSEEK_BASE_URL?.trim() || undefined)
+      : null,
     tavilyKey: env.TAVILY_API_KEY?.trim() || null,
   };
 }
@@ -66,7 +68,7 @@ export function researchConfig(env: Env): ResearchConfig {
 export function searchProviders(cfg: ResearchConfig): string[] {
   return [
     ...(cfg.gemini ? ['gemini_search'] : []),
-    ...(cfg.deepseek ? ['deepseek_search'] : []),
+    ...(cfg.deepseek?.hasDeepSeekTools ? ['deepseek_search'] : []),
     ...(cfg.tavilyKey ? ['tavily'] : []),
     'wikipedia',
   ];
@@ -156,7 +158,7 @@ export function webSearch(
       run: (t) => gemini.groundedSearch(cfg.geminiModel, prompt, Math.min(t, 12_000)),
     });
   }
-  if (deepseek) {
+  if (deepseek?.hasDeepSeekTools) {
     attempts.push({
       name: 'deepseek_search',
       cooldown: true,
@@ -290,7 +292,7 @@ export function readUrl(
       }),
     });
   }
-  if (deepseek) {
+  if (deepseek?.hasDeepSeekTools) {
     attempts.push({
       name: 'deepseek_fetch',
       cooldown: true,

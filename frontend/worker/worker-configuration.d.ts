@@ -22,6 +22,8 @@ interface __BaseEnv_Env {
 	CHAT_PROVIDER?: string;
 	DEEPSEEK_MODEL?: string;
 	DEEPSEEK_API_KEY?: string;
+	DEEPSEEK_BASE_URL?: string;
+	REFLECTION_PROVIDER?: string;
 	TAVILY_API_KEY?: string;
 	RIN_ACCESS_KEY?: string;
 }

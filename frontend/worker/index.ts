@@ -29,7 +29,8 @@ import {
   verifyTelegramSecret,
 } from './telegram';
 import { handleLiveVoiceWebSocket } from './live';
-import { NoteGraph, mirrorNote, unmirrorNote } from './notes';
+import { NoteGraph, knowledgeNoteInput, memoryNoteInput, mirrorNote, unmirrorNote } from './notes';
+import { REFLECTION_CRON, runReflection } from './reflection';
 import {
   MEMORY_EMBED_MODEL,
   clearOwnerCookie,
@@ -237,11 +238,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     const sessionId = (body.session_id || 'default').slice(0, 80);
     const message = (body.message || '').trim();
     if (!message) return json({ error: 'message is required' }, 400);
-    const deps = assistantDeps(env, repo, { owner: await isOwnerRequest(request, env) });
+    const owner = await isOwnerRequest(request, env);
+    const deps = assistantDeps(env, repo, { owner });
     if (brainOrder(deps).length === 0) {
       return json({ error: 'No AI key configured: set the GOOGLE_API_KEY or DEEPSEEK_API_KEY secret' }, 503);
     }
 
+    // Owner sessions are the ones nightly reflection learns from.
+    if (owner) await repo.markOwnerSession(sessionId);
     await repo.addMessage(sessionId, 'user', message);
     const turn = await runAssistantTurn(deps, sessionId, message);
     await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
@@ -530,14 +534,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     if (!content) return json({ error: 'content is required' }, 400);
     const row = await repo.addMemory(content.slice(0, 600), body.category || 'fact', Number(body.importance) || 3);
     if (await isOwnerRequest(request, env)) {
-      await mirrorNote(NoteGraph.fromEnv(env), {
-        id: row.id,
-        kind: 'memory',
-        title: `Catatan (${row.category}): ${row.content.slice(0, 80)}`,
-        content: row.content,
-        category: row.category,
-        createdAt: row.created_at,
-      });
+      await mirrorNote(NoteGraph.fromEnv(env), memoryNoteInput(row));
     }
     return json({ ...row, user_id: 'default', tags: safeJsonArray(row.tags) }, 201);
   }
@@ -550,14 +547,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       const updated = await repo.updateMemory(memId, patch);
       if (!updated) return json({ error: 'Memory not found' }, 404);
       if (await isOwnerRequest(request, env)) {
-        await mirrorNote(NoteGraph.fromEnv(env), {
-          id: updated.id,
-          kind: 'memory',
-          title: `Catatan (${updated.category}): ${updated.content.slice(0, 80)}`,
-          content: updated.content,
-          category: updated.category,
-          createdAt: updated.created_at,
-        });
+        await mirrorNote(NoteGraph.fromEnv(env), memoryNoteInput(updated));
       }
       return json({ ...updated, user_id: 'default', tags: safeJsonArray(updated.tags) });
     }
@@ -592,13 +582,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     if (!title || !content) return json({ error: 'title and content are required' }, 400);
     const row = await repo.addKnowledge(title.slice(0, 160), content.slice(0, 40_000), body.tags || []);
     const archived = (await isOwnerRequest(request, env))
-      ? await mirrorNote(NoteGraph.fromEnv(env), {
-          id: row.id,
-          kind: 'knowledge',
-          title: row.title,
-          content: row.content,
-          createdAt: row.updated_at,
-        })
+      ? await mirrorNote(NoteGraph.fromEnv(env), knowledgeNoteInput(row))
       : null;
     return json(
       {
@@ -657,15 +641,24 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   if (path === '/api/v1/memory/status' && method === 'GET') {
     const neo4j = Neo4jEdgeClient.fromEnv(env);
     const stats = neo4j ? await neo4j.getStatus() : null;
+    const unlocked = await isOwnerRequest(request, env);
     return json({
       configured: memoryConfigured(env),
-      unlocked: await isOwnerRequest(request, env),
+      unlocked,
       embed_model: MEMORY_EMBED_MODEL,
       connected: stats?.connected ?? false,
       chunk_count: stats?.chunk_count ?? 0,
       embedded_conversation_count: stats?.embedded_conversation_count ?? 0,
       sources: stats?.sources ?? {},
+      last_reflection: unlocked ? await repo.lastReflectionRun() : null,
     });
+  }
+
+  // Self-learning on demand: the same reflection the nightly cron runs, owner only.
+  if (path === '/api/v1/memory/reflect' && method === 'POST') {
+    if (!(await isOwnerRequest(request, env))) return json({ error: 'Owner key required' }, 403);
+    const run = await runReflection(env, { trigger: 'manual', quietMinutes: 0 });
+    return json(run);
   }
 
   if (path === '/api/v1/memory/search' && method === 'GET') {
@@ -777,7 +770,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
         },
         {
           name: 'deepseek_flash_brain',
-          description: 'Otak cadangan murah (deepseek-flash) saat kuota Gemini habis + web search server-side gratis.',
+          description: `Otak cadangan (${env.DEEPSEEK_MODEL?.trim() || 'deepseek-flash'}) saat Gemini gagal, dan otak belajar-sendiri tiap malam.`,
           configured: Boolean(env.DEEPSEEK_API_KEY?.trim()),
         },
         {
@@ -908,7 +901,8 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
 
   const processUserTurn = async (userText: string, _voiceEnabled: boolean, _voiceOverride?: string | null) => {
     const gen = ++activeGeneration;
-    const deps = assistantDeps(env, repo, { owner: await ownerCheck });
+    const owner = await ownerCheck;
+    const deps = assistantDeps(env, repo, { owner });
     if (brainOrder(deps).length === 0) {
       send({ type: 'error', message: 'Belum ada API key AI (GOOGLE_API_KEY / DEEPSEEK_API_KEY) di Cloudflare Worker.' });
       return;
@@ -916,6 +910,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
 
     send({ type: 'assistant_thinking', emotion: 'thinking', animation: 'tilt' });
     try {
+      if (owner) await repo.markOwnerSession(sessionId);
       await repo.addMessage(sessionId, 'user', userText);
 
       const turn = await runAssistantTurn(deps, sessionId, userText);
@@ -1073,7 +1068,11 @@ export default {
     return env.ASSETS.fetch(request);
   },
 
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (controller.cron === REFLECTION_CRON) {
+      ctx.waitUntil(runReflection(env, { trigger: 'cron' }).then(() => undefined));
+      return;
+    }
     ctx.waitUntil(
       (async () => {
         const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Makassar';

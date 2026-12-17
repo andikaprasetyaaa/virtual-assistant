@@ -71,17 +71,17 @@ The Worker chat brain answers in JSON and can run up to two research rounds per 
 | Secret | Required? | What it enables |
 | --- | --- | --- |
 | `GOOGLE_API_KEY` | Yes (voice, STT, TTS, Live) | Primary chat brain (`CHAT_MODEL`), Gemini `url_context` page reading, and Google Search grounding when the key's project has grounding quota (Gemini 3+ grounding is not included in the free tier; with billing on, 5,000 searches/month are free, then $14 per 1,000) |
-| `DEEPSEEK_API_KEY` | Recommended | Cheap fallback brain (`deepseek-flash`) when Gemini is out of quota, server-side DeepSeek web search (no per-search fee, only tokens) and the DeepSeek Fetch API |
+| `DEEPSEEK_API_KEY` | Recommended | Fallback brain when Gemini fails, and the brain for nightly self-learning (`REFLECTION_PROVIDER`). With the official API (`DEEPSEEK_BASE_URL` unset or `https://api.deepseek.com`) also server-side DeepSeek web search and the DeepSeek Fetch API |
 | `TAVILY_API_KEY` | Optional | Extra web search provider (free plan: 1,000 credits/month, no card) |
 
 ```bash
 cd frontend
-npx wrangler secret put DEEPSEEK_API_KEY   # paste the key from platform.deepseek.com (prepaid balance)
+npx wrangler secret put DEEPSEEK_API_KEY   # key for the endpoint in DEEPSEEK_BASE_URL (prepaid balance)
 npx wrangler secret put TAVILY_API_KEY     # optional, from app.tavily.com
 ```
 
 Provider chains (a provider that answers with a quota/auth error is skipped for 15 minutes):
-- **Brain**: `CHAT_PROVIDER` var — `auto` (Gemini, then DeepSeek), `deepseek` (DeepSeek, then Gemini) or `gemini` (Gemini only). `DEEPSEEK_MODEL` defaults to `deepseek-flash`.
+- **Brain**: `CHAT_PROVIDER` var — `auto` (Gemini, then DeepSeek), `deepseek` (DeepSeek, then Gemini) or `gemini` (Gemini only). `DEEPSEEK_MODEL` defaults to `deepseek-flash`; `DEEPSEEK_BASE_URL` points at any OpenAI-compatible DeepSeek endpoint (a reseller is used for chat only: its JSON mode is not strict, so a prose answer is sent back once to be rewritten as JSON). A 402 (balance used up) falls through to Gemini.
 - **web_search**: Gemini Google Search grounding -> DeepSeek web search -> Tavily -> Wikipedia (keyless fallback, encyclopedic only).
 - **read_url**: direct fetch (HTML -> text) -> Gemini `url_context` (also reads PDFs) -> DeepSeek Fetch API. Only public `http(s)` URLs are opened.
 

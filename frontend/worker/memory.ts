@@ -50,6 +50,19 @@ export async function embedQuery(env: Env, text: string): Promise<number[] | nul
   return Array.isArray(vec) && vec.length > 0 ? vec : null;
 }
 
+/** Embeds texts with bge-m3, at most 96 per Workers AI call; throws if a vector is missing. */
+export async function embedTexts(ai: Ai, texts: string[], batch = 96): Promise<number[][]> {
+  const vectors: number[][] = [];
+  for (let i = 0; i < texts.length; i += batch) {
+    const part = texts.slice(i, i + batch);
+    const out = (await ai.run(MEMORY_EMBED_MODEL, { text: part })) as { data?: number[][] };
+    const data = out?.data ?? [];
+    if (data.length !== part.length) throw new Error(`embedding returned ${data.length} of ${part.length} vectors`);
+    vectors.push(...data);
+  }
+  return vectors;
+}
+
 export function memoryConfigured(env: Env): boolean {
   return Boolean(env.AI && env.RIN_ACCESS_KEY?.trim() && Neo4jEdgeClient.fromEnv(env));
 }

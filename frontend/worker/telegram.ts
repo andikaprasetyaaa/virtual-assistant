@@ -552,7 +552,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
   }
 
   // Past-chat memory is private: only for chats explicitly listed in TELEGRAM_CHAT_IDS.
-  const deps = assistantDeps(env, repo, { owner: allowed.includes(String(chatId)) });
+  const owner = allowed.includes(String(chatId));
+  const deps = assistantDeps(env, repo, { owner });
   if (brainOrder(deps).length === 0) {
     await tgApi(token, 'sendMessage', {
       chat_id: chatId,
@@ -560,6 +561,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
     });
     return;
   }
+  // The owner's Telegram chat is one of the sessions nightly reflection learns from.
+  if (owner) await repo.markOwnerSession(sessionId).catch(() => {});
 
   // 2) Voice Note or Text Message -> Full Agentic Turn (+ Haerin Voice Reply on voice notes!)
   const incomingVoice = msg.voice || msg.audio;
