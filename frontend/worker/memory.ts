@@ -16,7 +16,32 @@ export const MEMORY_EMBED_MODEL = '@cf/baai/bge-m3';
 export const OWNER_COOKIE = 'rin_owner';
 const OWNER_COOKIE_MAX_AGE = 60 * 60 * 24 * 180;
 
-export type MemorySearch = (query: string, limit?: number) => Promise<MemoryChunkHit[]>;
+/**
+ * bge-m3 cosine scores run high: on Andika's chats, small talk and unrelated questions still reach
+ * 0.71–0.79, while passages that really match score 0.82+. Below 0.80 a passage is noise.
+ */
+export const MIN_MEMORY_SCORE = 0.8;
+
+export type MemorySearch = (query: string, limit?: number, sourceAi?: string | null) => Promise<MemoryChunkHit[]>;
+
+/** Whether this request may use past chats: `on`, `locked` (not the owner) or `not_set_up` (no key). */
+export type MemoryAccess = 'on' | 'locked' | 'not_set_up';
+
+export function memoryAccess(env: Env, isOwner: boolean): MemoryAccess {
+  if (!memoryConfigured(env)) return 'not_set_up';
+  return isOwner ? 'on' : 'locked';
+}
+
+/** What the model is told when it cannot reach past chats, so it says so instead of guessing. */
+export function memoryOffNote(access: MemoryAccess): string {
+  if (access === 'not_set_up') {
+    return 'PAST AI CHATS are switched off: the owner key (RIN_ACCESS_KEY) is not set up on the server yet. If Andika asks about his past chats or knowledge archive, tell him that plainly and that it needs `wrangler secret put RIN_ACCESS_KEY`; do not pretend to remember them.';
+  }
+  if (access === 'locked') {
+    return 'PAST AI CHATS are locked on this device. If Andika asks about his past chats or knowledge archive, tell him to unlock them once in Cockpit → Brain → Chat AI with his key; do not pretend to remember them.';
+  }
+  return '';
+}
 
 /** Embeds a search query. bge-m3 needs no query instruction prefix. */
 export async function embedQuery(env: Env, text: string): Promise<number[] | null> {
@@ -45,7 +70,7 @@ export async function searchMemory(
 /** Memory lookup for the owner's chat turns; null when the request is not the owner's. */
 export function ownerMemory(env: Env, isOwner: boolean): MemorySearch | null {
   if (!isOwner || !memoryConfigured(env)) return null;
-  return (query, limit = 4) => searchMemory(env, query, { limit });
+  return (query, limit = 4, sourceAi = null) => searchMemory(env, query, { limit, sourceAi });
 }
 
 function readCookie(request: Request, name: string): string | null {

@@ -151,7 +151,10 @@ npx wrangler secret put NEO4J_URI         # plus NEO4J_USERNAME, NEO4J_PASSWORD,
 ```
 
 - Web: Cockpit → Brain → **Chat AI**, enter the key once; the Worker keeps it in an HttpOnly cookie.
-  Rin then uses relevant past chats as context in web chat and calls.
+  Rin then uses relevant past chats as context in web chat, and in voice calls (Gemini Live) she gets
+  a `search_past_chats` tool she calls when you bring up something from before. Each call also starts
+  with the last 20 messages of the session, so it carries on from the previous chat or call.
+- Without the key, Rin says the archive is locked instead of guessing.
 - Telegram: only chats listed in `TELEGRAM_CHAT_IDS` get past-chat context.
 - API: `GET /api/v1/memory/search?q=...` with header `X-Rin-Key: <key>`; `GET /api/v1/memory/status`.
 
