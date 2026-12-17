@@ -3,24 +3,24 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from rin_assistant.domain.entities.knowledge_graph import (
-    AISource,
     GraphSearchHit,
     GraphStats,
     ImportBatchReport,
     NormalizedConversation,
-    NormalizedMessage,
 )
 from rin_assistant.domain.ports.knowledge_graph import (
     GraphExtractorPort,
     IngestionCheckpointRepository,
     KnowledgeGraphRepository,
 )
-from rin_assistant.domain.services.secret_sanitizer import sanitize_secrets
+from rin_assistant.domain.services.knowledge_chunker import (
+    is_trivial_conversation,
+    sanitize_conversation,
+)
 from rin_assistant.infrastructure.graph.parsers import parse_export_bytes, parse_export_path
 
 logger = logging.getLogger(__name__)
@@ -45,28 +45,6 @@ class KnowledgeGraphUseCase:
 
     async def verify_connectivity(self) -> tuple[bool, str]:
         return await self._graph.verify_connectivity()
-
-    def _sanitize_conversation(self, conv: NormalizedConversation) -> NormalizedConversation:
-        sanitized_msgs = [
-            NormalizedMessage(
-                role=m.role,
-                content=sanitize_secrets(m.content),
-                timestamp=m.timestamp,
-            )
-            for m in conv.messages
-        ]
-        return replace(
-            conv,
-            title=sanitize_secrets(conv.title),
-            messages=sanitized_msgs,
-        )
-
-    def _is_trivial(self, conv: NormalizedConversation) -> bool:
-        if conv.total_chars < 60:
-            return True
-        if conv.source_ai != AISource.MARKDOWN and not conv.metadata.get("single_doc") and len(conv.messages) < 2:
-            return True
-        return False
 
     async def import_export_bytes(
         self,
@@ -145,8 +123,8 @@ class KnowledgeGraphUseCase:
         errors: list[str] = []
 
         for conv in selected:
-            clean_conv = self._sanitize_conversation(conv)
-            if self._is_trivial(clean_conv):
+            clean_conv = sanitize_conversation(conv)
+            if is_trivial_conversation(clean_conv):
                 skipped_trivial += 1
                 continue
 

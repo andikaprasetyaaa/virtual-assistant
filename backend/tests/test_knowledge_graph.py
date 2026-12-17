@@ -20,6 +20,8 @@ from rin_assistant.domain.entities.knowledge_graph import (
     GraphRelation,
     GraphSearchHit,
     GraphStats,
+    KnowledgeChunk,
+    KnowledgeChunkHit,
     NormalizedConversation,
     NormalizedMessage,
     normalize_entity_key,
@@ -49,6 +51,7 @@ class FakeKnowledgeGraphRepository(KnowledgeGraphRepository):
         self.entities: dict[str, dict[str, Any]] = {}
         self.relations: list[dict[str, Any]] = []
         self.conversations: dict[str, dict[str, Any]] = {}
+        self.chunks: dict[str, dict[str, Any]] = {}
 
     @property
     def is_enabled(self) -> bool:
@@ -184,6 +187,67 @@ class FakeKnowledgeGraphRepository(KnowledgeGraphRepository):
             if not source_ai or source_ai in e["source_ais"]
         ][:limit]
         return {"nodes": nodes, "edges": self.relations[:limit]}
+
+
+    async def replace_conversation_chunks(
+        self,
+        items: list[tuple[NormalizedConversation, list[KnowledgeChunk], list[list[float]]]],
+        *,
+        embedding_model: str,
+    ) -> int:
+        written = 0
+        for conv, chunks, vectors in items:
+            conv_key = f"{conv.source_ai.value}:{conv.external_id}"
+            self.conversations[conv_key] = {"source_ai": conv.source_ai.value, "title": conv.title}
+            self.chunks = {k: v for k, v in self.chunks.items() if v["conv_key"] != conv_key}
+            for chunk, vec in zip(chunks, vectors, strict=True):
+                self.chunks[f"{conv_key}#{chunk.index}"] = {
+                    "conv_key": conv_key,
+                    "title": conv.title,
+                    "source_ai": conv.source_ai.value,
+                    "idx": chunk.index,
+                    "text": chunk.text,
+                    "embedding": vec,
+                    "model": embedding_model,
+                }
+                written += 1
+        return written
+
+    async def search_chunks(
+        self,
+        query_embedding: list[float],
+        *,
+        source_ai: str | None = None,
+        limit: int = 8,
+        max_per_conversation: int = 2,
+    ) -> list[KnowledgeChunkHit]:
+        scored = sorted(
+            (
+                (sum(a * b for a, b in zip(query_embedding, c["embedding"], strict=True)), key, c)
+                for key, c in self.chunks.items()
+                if not source_ai or c["source_ai"] == source_ai
+            ),
+            key=lambda t: t[0],
+            reverse=True,
+        )
+        hits: list[KnowledgeChunkHit] = []
+        per_conv: dict[str, int] = {}
+        for score, key, c in scored:
+            if per_conv.get(c["conv_key"], 0) >= max_per_conversation:
+                continue
+            per_conv[c["conv_key"]] = per_conv.get(c["conv_key"], 0) + 1
+            hits.append(
+                KnowledgeChunkHit(
+                    chunk_key=key,
+                    conv_key=c["conv_key"],
+                    conversation_title=c["title"],
+                    source_ai=c["source_ai"],
+                    chunk_index=c["idx"],
+                    text=c["text"],
+                    score=round(score, 4),
+                )
+            )
+        return hits[:limit]
 
 
 class StubGraphExtractor(GraphExtractorPort):

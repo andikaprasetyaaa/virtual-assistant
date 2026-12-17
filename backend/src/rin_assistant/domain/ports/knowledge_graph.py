@@ -9,6 +9,8 @@ from rin_assistant.domain.entities.knowledge_graph import (
     ExtractedKnowledge,
     GraphSearchHit,
     GraphStats,
+    KnowledgeChunk,
+    KnowledgeChunkHit,
     NormalizedConversation,
 )
 
@@ -64,6 +66,45 @@ class KnowledgeGraphRepository(ABC):
         source_ai: str | None = None,
         limit: int = 80,
     ) -> dict[str, Any]: ...
+
+    @abstractmethod
+    async def replace_conversation_chunks(
+        self,
+        items: list[tuple[NormalizedConversation, list[KnowledgeChunk], list[list[float]]]],
+        *,
+        embedding_model: str,
+    ) -> int:
+        """Stores each conversation with its chunks and their vectors, replacing chunks from
+        an earlier run of the same conversation. Returns the number of chunks written."""
+        ...
+
+    @abstractmethod
+    async def search_chunks(
+        self,
+        query_embedding: list[float],
+        *,
+        source_ai: str | None = None,
+        limit: int = 8,
+        max_per_conversation: int = 2,
+    ) -> list[KnowledgeChunkHit]: ...
+
+
+class TextEmbedderPort(ABC):
+    """Port for turning text into dense vectors (documents at import time, queries at search time)."""
+
+    @property
+    @abstractmethod
+    def model_name(self) -> str: ...
+
+    @property
+    @abstractmethod
+    def dimension(self) -> int: ...
+
+    @abstractmethod
+    def embed_documents(self, texts: list[str]) -> list[list[float]]: ...
+
+    @abstractmethod
+    def embed_query(self, text: str) -> list[float]: ...
 
 
 class GraphExtractorPort(ABC):

@@ -551,7 +551,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
     return;
   }
 
-  const deps = assistantDeps(env, repo);
+  // Past-chat memory is private: only for chats explicitly listed in TELEGRAM_CHAT_IDS.
+  const deps = assistantDeps(env, repo, { owner: allowed.includes(String(chatId)) });
   if (brainOrder(deps).length === 0) {
     await tgApi(token, 'sendMessage', {
       chat_id: chatId,

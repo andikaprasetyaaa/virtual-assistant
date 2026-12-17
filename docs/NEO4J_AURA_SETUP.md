@@ -98,7 +98,47 @@ Start the backend (`uvicorn`), then upload any `.zip`, `.json`, `.md`, or `.txt`
 
 ---
 
-## 5. Useful Cypher Queries in Neo4j Aura Console
+## 5. Semantic Memory: Embed Chats Locally (no Gemini, no cloud API)
+
+The importer above sends each chat to Gemini to extract entities. The **semantic memory** path
+needs no cloud model at all: every chat is split into passages (~2,000 characters, each message
+capped at 1,500 so pasted datasets don't flood the index), embedded on your Mac's GPU with
+[BAAI/bge-m3](https://huggingface.co/BAAI/bge-m3) (multilingual, 1024-dim), and stored in AuraDB as
+`(:Conversation)-[:HAS_CHUNK]->(:Chunk {text, embedding})` with the vector index `rin_chunk_embedding`.
+
+```bash
+cd backend
+uv pip install -e '.[embed]'                       # sentence-transformers + torch (once)
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_knowledge --dry-run   # parse + chunk only
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_knowledge             # all of data/knowledge
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_knowledge --search "evaluasi ROUGE skripsi"
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_knowledge --stats
+```
+
+It reads ChatGPT exports (`conversations-*.json` and the `conversation_summaries.json` memory),
+Claude exports, and Google Takeout **My Activity → Gemini Apps** (`MyActivity.html` /
+`AktivitasSaya.html`, any account language). Other Takeout activity (YouTube, Chrome, Maps, Search…)
+is ignored. Secrets are redacted before embedding. Re-runs only embed new or changed chats.
+
+### Online (Cloudflare Worker)
+
+The Worker embeds questions with the same model on Workers AI (`@cf/baai/bge-m3`), so its query
+vectors match the stored ones. Past chats are private, so they are **owner-only**:
+
+```bash
+cd frontend
+npx wrangler secret put RIN_ACCESS_KEY    # a long random key, e.g. `openssl rand -base64 32`
+npx wrangler secret put NEO4J_URI         # plus NEO4J_USERNAME, NEO4J_PASSWORD, NEO4J_DATABASE
+```
+
+- Web: Cockpit → Brain → **Chat AI**, enter the key once; the Worker keeps it in an HttpOnly cookie.
+  Rin then uses relevant past chats as context in web chat and calls.
+- Telegram: only chats listed in `TELEGRAM_CHAT_IDS` get past-chat context.
+- API: `GET /api/v1/memory/search?q=...` with header `X-Rin-Key: <key>`; `GET /api/v1/memory/status`.
+
+Without `RIN_ACCESS_KEY` the memory stays locked and Rin works as before.
+
+## 6. Useful Cypher Queries in Neo4j Aura Console
 
 Find entities that appear across **multiple AI platforms** (e.g., discussed in both ChatGPT and Claude):
 
@@ -108,6 +148,14 @@ WHERE size(e.source_ais) > 1
 RETURN e.name, e.entity_type, e.source_ais, e.mention_count
 ORDER BY e.mention_count DESC
 LIMIT 25;
+```
+
+Largest embedded chats and their passages:
+
+```cypher
+MATCH (c:Conversation) WHERE c.chunk_count > 0
+RETURN c.source_ai, c.title, c.chunk_count, c.started_at
+ORDER BY c.chunk_count DESC LIMIT 20;
 ```
 
 Visualize a project or technology and everything connected to it:

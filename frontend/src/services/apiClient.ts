@@ -18,12 +18,14 @@ import type {
   GraphSearchHit,
   GraphStatsResponse,
   GraphSubgraphResponse,
+  PastChatMemoryStatus,
+  PastChatSearchResponse,
 } from '../types/graph';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiUrl(path), {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => res.statusText);
@@ -314,4 +316,18 @@ export const apiClient = {
 
   getGraphEntity: (nameOrKey: string) =>
     request<GraphEntityDetail>(`/api/v1/graph/entity/${encodeURIComponent(nameOrKey)}`),
+
+  // --- Private memory of past AI chats (owner key → HttpOnly cookie) ---
+  getPastChatStatus: () => request<PastChatMemoryStatus>('/api/v1/memory/status'),
+
+  unlockPastChats: (key: string) =>
+    request<{ unlocked: boolean }>('/api/v1/access/unlock', { method: 'POST', body: JSON.stringify({ key }) }),
+
+  lockPastChats: () => request<{ unlocked: boolean }>('/api/v1/access/lock', { method: 'POST' }),
+
+  searchPastChats: (q: string, sourceAi?: string | null) => {
+    const qs = new URLSearchParams({ q, limit: '8' });
+    if (sourceAi) qs.set('source_ai', sourceAi);
+    return request<PastChatSearchResponse>(`/api/v1/memory/search?${qs.toString()}`);
+  },
 };

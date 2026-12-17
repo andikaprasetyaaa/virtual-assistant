@@ -8,7 +8,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 import certifi
-from neo4j import AsyncDriver, AsyncGraphDatabase, TrustCustomCAs
+from neo4j import (
+    AsyncDriver,
+    AsyncGraphDatabase,
+    NotificationDisabledClassification,
+    TrustCustomCAs,
+)
 
 from rin_assistant.config import Settings
 from rin_assistant.domain.entities.knowledge_graph import (
@@ -17,6 +22,9 @@ from rin_assistant.domain.entities.knowledge_graph import (
     ExtractedKnowledge,
     GraphSearchHit,
     GraphStats,
+    KnowledgeChunk,
+    KnowledgeChunkHit,
+    NormalizedConversation,
     normalize_entity_key,
     sanitize_relation_type,
 )
@@ -76,6 +84,32 @@ class NullKnowledgeGraphRepository(KnowledgeGraphRepository):
         return {"nodes": [], "edges": []}
 
 
+    async def replace_conversation_chunks(
+        self,
+        items: list[tuple[NormalizedConversation, list[KnowledgeChunk], list[list[float]]]],
+        *,
+        embedding_model: str,
+    ) -> int:
+        return 0
+
+    async def search_chunks(
+        self,
+        query_embedding: list[float],
+        *,
+        source_ai: str | None = None,
+        limit: int = 8,
+        max_per_conversation: int = 2,
+    ) -> list[KnowledgeChunkHit]:
+        return []
+
+
+CHUNK_VECTOR_INDEX = "rin_chunk_embedding"
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt else None
+
+
 class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
     """Async Neo4j AuraDB adapter using Bolt TLS (`neo4j+s://...`) and pure Cypher."""
 
@@ -122,11 +156,22 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                 "FOR (e:Entity) ON (e.embedding) "
                 "OPTIONS {indexConfig: {`vector.dimensions`: $dim, `vector.similarity_function`: 'cosine'}}"
             ),
+            "CREATE CONSTRAINT rin_chunk_key IF NOT EXISTS FOR (k:Chunk) REQUIRE k.chunk_key IS UNIQUE",
+            "CREATE INDEX rin_chunk_conv_idx IF NOT EXISTS FOR (k:Chunk) ON (k.conv_key)",
+            (
+                f"CREATE VECTOR INDEX {CHUNK_VECTOR_INDEX} IF NOT EXISTS "
+                "FOR (k:Chunk) ON (k.embedding) "
+                "OPTIONS {indexConfig: {`vector.dimensions`: $chunk_dim, `vector.similarity_function`: 'cosine'}}"
+            ),
         ]
         async with driver.session(database=self._settings.neo4j_database) as session:
             for stmt in schema_statements:
                 try:
-                    await session.run(stmt, dim=self._settings.graph_embedding_dim)
+                    await session.run(
+                        stmt,
+                        dim=self._settings.graph_embedding_dim,
+                        chunk_dim=self._settings.knowledge_embedding_dim,
+                    )
                 except Exception as exc:
                     logger.warning("Neo4j schema/index statement skipped (%s): %s", stmt[:48], exc)
 
@@ -304,6 +349,170 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                 )
 
         return total_entities, total_rels
+
+    async def replace_conversation_chunks(
+        self,
+        items: list[tuple[NormalizedConversation, list[KnowledgeChunk], list[list[float]]]],
+        *,
+        embedding_model: str,
+    ) -> int:
+        if not self.is_enabled or not items:
+            return 0
+        convs: list[dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
+        for conv, chunks, vectors in items:
+            if len(chunks) != len(vectors):
+                raise ValueError(f"{conv.external_id}: {len(chunks)} chunks but {len(vectors)} vectors")
+            conv_key = f"{conv.source_ai.value}:{conv.external_id}"
+            stamps = [m.timestamp for m in conv.messages if m.timestamp]
+            first_user = next((m.content for m in conv.messages if m.role == "user"), "")
+            convs.append(
+                {
+                    "conv_key": conv_key,
+                    "external_id": conv.external_id,
+                    "source_ai": conv.source_ai.value,
+                    "title": conv.title,
+                    "summary": (first_user or conv.title)[:300],
+                    "data_kind": str(conv.metadata.get("data_kind") or "conversation"),
+                    "started_at": _iso(conv.created_at or (min(stamps) if stamps else None)),
+                    "last_message_at": _iso(conv.updated_at or (max(stamps) if stamps else None)),
+                    "message_count": len(conv.messages),
+                    "chunk_count": len(chunks),
+                }
+            )
+            for chunk, vec in zip(chunks, vectors, strict=True):
+                rows.append(
+                    {
+                        "chunk_key": f"{conv_key}#{chunk.index}",
+                        "conv_key": conv_key,
+                        "source_ai": conv.source_ai.value,
+                        "title": conv.title,
+                        "idx": chunk.index,
+                        "text": chunk.text,
+                        "started_at": _iso(chunk.started_at),
+                        "embedding": vec,
+                    }
+                )
+
+        async def write(tx: Any) -> None:
+            await (
+                await tx.run(
+                    """
+                    UNWIND $convs AS cv
+                    MERGE (s:AISource {name: cv.source_ai})
+                    MERGE (c:Conversation {conv_key: cv.conv_key})
+                    ON CREATE SET c.created_at = coalesce(datetime(cv.started_at), datetime())
+                    SET c.external_id = cv.external_id,
+                        c.source_ai = cv.source_ai,
+                        c.title = cv.title,
+                        c.summary = coalesce(c.summary, cv.summary),
+                        c.data_kind = coalesce(c.data_kind, cv.data_kind),
+                        c.is_dummy = false,
+                        c.started_at = datetime(cv.started_at),
+                        c.last_message_at = datetime(cv.last_message_at),
+                        c.message_count = cv.message_count,
+                        c.chunk_count = cv.chunk_count,
+                        c.embedding_model = $model,
+                        c.embedded_at = datetime(),
+                        c.updated_at = datetime()
+                    MERGE (c)-[:FROM_SOURCE]->(s)
+                    """,
+                    convs=convs,
+                    model=embedding_model,
+                )
+            ).consume()
+            # Drop chunks from an earlier run: the conversation may now split differently.
+            await (
+                await tx.run(
+                    "MATCH (k:Chunk) WHERE k.conv_key IN $keys DETACH DELETE k",
+                    keys=[c["conv_key"] for c in convs],
+                )
+            ).consume()
+            for start in range(0, len(rows), 100):
+                # setNodeVectorProperty stores the vector as float32: half the space of a float list.
+                await (
+                    await tx.run(
+                        """
+                        UNWIND $rows AS row
+                        MATCH (c:Conversation {conv_key: row.conv_key})
+                        CREATE (k:Chunk {
+                            chunk_key: row.chunk_key,
+                            conv_key: row.conv_key,
+                            source_ai: row.source_ai,
+                            title: row.title,
+                            idx: row.idx,
+                            text: row.text,
+                            started_at: datetime(row.started_at),
+                            embedding_model: $model
+                        })
+                        CREATE (c)-[:HAS_CHUNK]->(k)
+                        WITH k, row
+                        CALL db.create.setNodeVectorProperty(k, 'embedding', row.embedding)
+                        """,
+                        rows=rows[start : start + 100],
+                        model=embedding_model,
+                    )
+                ).consume()
+
+        driver = self._ensure_driver()
+        async with driver.session(database=self._settings.neo4j_database) as session:
+            await session.execute_write(write)
+        return len(rows)
+
+    async def search_chunks(
+        self,
+        query_embedding: list[float],
+        *,
+        source_ai: str | None = None,
+        limit: int = 8,
+        max_per_conversation: int = 2,
+    ) -> list[KnowledgeChunkHit]:
+        if not self.is_enabled or not query_embedding:
+            return []
+        limit = max(1, min(limit, 30))
+        driver = self._ensure_driver()
+        hits: list[KnowledgeChunkHit] = []
+        per_conv: dict[str, int] = defaultdict(int)
+        # db.index.vector.queryNodes is deprecated on newer Neo4j (SEARCH clause) but is what
+        # Aura 5.27 runs; keep its deprecation notice out of every search's log.
+        async with driver.session(
+            database=self._settings.neo4j_database,
+            notifications_disabled_classifications=[NotificationDisabledClassification.DEPRECATION],
+        ) as session:
+            res = await session.run(
+                f"""
+                CALL db.index.vector.queryNodes('{CHUNK_VECTOR_INDEX}', $top_k, $vec)
+                YIELD node AS k, score
+                WHERE $source_ai IS NULL OR k.source_ai = $source_ai
+                RETURN k.chunk_key AS chunk_key, k.conv_key AS conv_key, k.title AS title,
+                       k.source_ai AS source_ai, k.idx AS idx, k.text AS text,
+                       toString(k.started_at) AS started_at, score
+                ORDER BY score DESC
+                """,
+                top_k=min(200, limit * 6),
+                vec=query_embedding,
+                source_ai=source_ai.strip().lower() if source_ai else None,
+            )
+            async for rec in res:
+                conv_key = str(rec["conv_key"])
+                if per_conv[conv_key] >= max_per_conversation:
+                    continue
+                per_conv[conv_key] += 1
+                hits.append(
+                    KnowledgeChunkHit(
+                        chunk_key=str(rec["chunk_key"]),
+                        conv_key=conv_key,
+                        conversation_title=str(rec["title"] or ""),
+                        source_ai=str(rec["source_ai"] or ""),
+                        chunk_index=int(rec["idx"] or 0),
+                        text=str(rec["text"] or ""),
+                        score=round(float(rec["score"]), 4),
+                        started_at=rec["started_at"],
+                    )
+                )
+                if len(hits) >= limit:
+                    break
+        return hits
 
     async def clear_dummy_data(self) -> dict[str, int]:
         """Removes seeded dummy conversations, dummy edges, and orphaned entities cleanly."""
@@ -649,6 +858,16 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                 async for rec in type_res:
                     entity_types[str(rec["etype"])] = int(rec["cnt"])
 
+                chunk_res = await session.run(
+                    """
+                    OPTIONAL MATCH (k:Chunk)
+                    WITH count(k) AS chunks
+                    OPTIONAL MATCH (c:Conversation) WHERE c.chunk_count > 0
+                    RETURN chunks, count(c) AS embedded
+                    """
+                )
+                chunk_row = await chunk_res.single()
+
             return GraphStats(
                 connected=True,
                 backend="neo4j_aura",
@@ -657,6 +876,8 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                 conversation_count=int(counts["conversations"]) if counts else 0,
                 sources=sources,
                 entity_types=entity_types,
+                chunk_count=int(chunk_row["chunks"]) if chunk_row else 0,
+                embedded_conversation_count=int(chunk_row["embedded"]) if chunk_row else 0,
             )
         except Exception as exc:
             logger.warning("Neo4j get_stats failed: %s", exc)
