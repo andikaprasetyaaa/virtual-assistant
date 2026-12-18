@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_rin"
+        android:shortcutId="call"
+        android:shortcutShortLabel="@string/call_rin">
+        <intent
+            android:action="android.intent.action.ASSIST"
+            android:targetClass="id.rin.android.AssistActivity"
+            android:targetPackage="id.rin.android" />
+    </shortcut>
+</shortcuts>
