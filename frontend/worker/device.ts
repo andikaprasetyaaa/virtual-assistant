@@ -1,10 +1,11 @@
 /**
  * Device bridge: Rin's hands on Andika's own devices.
  *
- * A device app (Rin Desktop on the Mac; an Android app later) joins a live voice call with
- * `?device=mac`. For the owner, Gemini Live then also gets the tools below. Their calls are not run
- * in the Worker: each is sent to the device as `{type: 'device_action', id, name, args}`, the device
- * runs it and answers `{type: 'device_result', id, result}`, and the result goes back to the model.
+ * A device app (Rin Desktop on the Mac, desktop/mac; Rin for Android, android/) joins a live voice
+ * call with `?device=mac` or `?device=android`. For the owner, Gemini Live then also gets the tools
+ * below. Their calls are not run in the Worker: each is sent to the device as
+ * `{type: 'device_action', id, name, args}`, the device runs it and answers
+ * `{type: 'device_result', id, result}`, and the result goes back to the model.
  *
  * Messages are never sent on the model's own say-so: `compose_message` only types a draft, and
  * `press_send` is refused here unless a draft exists and Andika's latest words confirm it.
@@ -63,7 +64,7 @@ export const DEVICE_FUNCTIONS: Declaration[] = [
   {
     name: 'press_keys',
     description:
-      'Press a key or shortcut, e.g. "cmd+t", "cmd+f", "cmd+w", "tab", "esc", "down", "enter" (on Android: "back", "home", "recents"). Enter is refused in chat apps: messages go through compose_message and press_send.',
+      'Press a key or shortcut, e.g. "cmd+t", "cmd+f", "cmd+w", "tab", "esc", "down", "enter". Enter is refused in chat apps: messages go through compose_message and press_send.',
     parameters: { type: 'OBJECT', properties: { keys: str('Key or shortcut') }, required: ['keys'] },
   },
   {
@@ -112,10 +113,31 @@ export const DEVICE_FUNCTIONS: Declaration[] = [
 
 const DEVICE_FUNCTION_NAMES = new Set(DEVICE_FUNCTIONS.map((f) => f.name));
 
+/** Phone keys instead of Mac shortcuts; Apple Shortcuts only exist on the Mac. */
+const ANDROID_PRESS_KEYS: Declaration = {
+  name: 'press_keys',
+  description:
+    'Press a phone key: "back", "home", "recents", "notifications", "quick settings", "enter" (submit or search in the focused field), "scroll down", "scroll up", "screenshot", "lock". Enter is refused in chat apps: messages go through compose_message and press_send.',
+  parameters: { type: 'OBJECT', properties: { keys: str('Key name') }, required: ['keys'] },
+};
+
+export function deviceFunctions(device: DeviceKind): Declaration[] {
+  if (device === 'mac') return DEVICE_FUNCTIONS;
+  return DEVICE_FUNCTIONS.filter((f) => f.name !== 'run_shortcut').map((f) => (f.name === 'press_keys' ? ANDROID_PRESS_KEYS : f));
+}
+
 export function deviceRules(device: DeviceKind): string {
   const where = device === 'mac' ? "Andika's Mac (Rin Desktop)" : "Andika's Android phone (Rin app)";
+  const tools = deviceFunctions(device)
+    .map((f) => f.name)
+    .join(', ');
   return [
-    `DEVICE: this call runs on ${where}, and you have hands on it: open_app, open_url, read_screen, click, type_text, press_keys, compose_message, press_send, media_control, run_shortcut. He may open with "Hai Rin".`,
+    `DEVICE: this call runs on ${where}, and you have hands on it: ${tools}. He may open with "Hai Rin".`,
+    ...(device === 'android'
+      ? [
+          'ANDROID: compose_message finds a contact by name in his phone contacts; if it answers with several candidates, ask which one. The screen is small, so read_screen often before clicking.',
+        ]
+      : []),
     'When he asks you to do something on the device (buka, ketik, klik, putar lagu, kirim pesan), do it with these tools right away instead of explaining how, saying only a few words first ("Oke, aku buka WhatsApp"). Chain steps yourself: open the app, read_screen, click or type, then check with read_screen. If a step fails, say what blocked it in one sentence.',
     'Schedules, tasks and reminders still go to create_ticket / create_reminder (Rin\'s own planner), not to device apps, unless he names an app.',
     'MESSAGES: never send by yourself. Use compose_message, then read back who it goes to and the text, and call press_send only after he clearly says to send it (kirim / ya / gas). If he changes the text, compose again.',

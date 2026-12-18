@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Rin</string>
+    <string name="call_rin">Panggil Rin</string>
+    <string name="a11y_label">Tangan Rin</string>
+    <string name="a11y_description">Biar Rin bisa membuka aplikasi, membaca layar, mengeklik, mengetik, dan menyiapkan pesan WhatsApp saat kamu memintanya lewat suara. Pesan tidak pernah dikirim tanpa kamu bilang \"kirim\".</string>
+</resources>

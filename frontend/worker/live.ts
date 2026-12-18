@@ -23,7 +23,7 @@ import {
   memoryOffNote,
   ownerMemory,
 } from './memory';
-import { DEVICE_FUNCTIONS, DeviceBridge, type DeviceKind, deviceRules, parseDevice } from './device';
+import { DeviceBridge, type DeviceKind, deviceFunctions, deviceRules, parseDevice } from './device';
 import { NoteGraph, knowledgeNoteInput, memoryNoteInput, mirrorNote } from './notes';
 import { asRecurrence, formatLocalTime, formatRecurrenceLabel, normalizeDays } from './recurrence';
 import { Repo } from './repo';
@@ -179,7 +179,7 @@ function liveTools(pastChats: boolean, device: DeviceKind | null = null) {
       functionDeclarations: [
         ...LIVE_FUNCTIONS,
         ...(pastChats ? [PAST_CHATS_FUNCTION] : []),
-        ...(device ? DEVICE_FUNCTIONS : []),
+        ...(device ? deviceFunctions(device) : []),
       ],
     },
   ];
@@ -305,7 +305,7 @@ export async function buildLiveSystemInstruction(
     ...memoryRules,
     device
       ? deviceRules(device)
-      : 'NO DEVICE ACCESS: in this call you cannot open apps, type, click or send messages on any device. If asked, say so in one sentence and suggest calling you with "Hai Rin" from Rin Desktop on his Mac. Never claim you did it.',
+      : 'NO DEVICE ACCESS: in this call you cannot open apps, type, click or send messages on any device. If asked, say so in one sentence and suggest calling you with "Hai Rin" from Rin Desktop on his Mac or the Rin app on his Android phone. Never claim you did it.',
     `Current time: ${now} (${timezone}).`,
     '--- ACTIVE TASKS ---',
     ticketLines,
