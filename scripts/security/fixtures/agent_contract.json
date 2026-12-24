@@ -1,0 +1,120 @@
+{
+  "_comment": "What the original specification asks of each role agent. agent_contract.py and selftest.py compare .claude/agents/*.md with this file: 'spec' is the sentence from the specification, 'tools' the exact allowlist, 'preload' the skills loaded at start, 'writes' the write scope the hook enforces ('plan' = only files the active plan lists), 'duties' the parts of the sentence with a pattern the prompt must contain. Widening a tool list or a scope here is a security decision.",
+  "roles": {
+    "orchestrator": {
+      "spec": "Breaks complex goals into a DAG of tasks, delegates to sub-agents, tracks state, prevents infinite retry loops (max 3 retries per failure signature before escalating).",
+      "tools": ["Agent(planner, builder, verifier, security-auditor, shipper, learner)", "Skill", "Read", "Grep", "Glob", "Bash"],
+      "preload": [],
+      "writes": [".agent-memory/runs/"],
+      "duties": {
+        "recalls memory first": "mem\\.py recall",
+        "breaks the goal into a DAG": "\\bDAG\\b",
+        "delegates planning": "delegate to `planner`",
+        "delegates implementation": "delegate to `builder`",
+        "delegates verification": "delegate to `verifier`",
+        "delegates the security gate": "delegate to `security-auditor`",
+        "delegates shipping": "delegate to `shipper`",
+        "delegates reflection": "delegate to `learner`",
+        "records whether the user authorized commits": "--commits-authorized",
+        "tracks the phase": "mem\\.py run phase",
+        "tracks every task": "mem\\.py run task",
+        "counts retries per failure signature": "mem\\.py retry",
+        "stops after 3": "\\b3 (?:attempts|retries)\\b",
+        "escalates to the user": "Escalat"
+      }
+    },
+    "planner": {
+      "spec": "Reads codebase + memory, outputs concrete specs, edge cases, file touchpoints, and measurable acceptance criteria.",
+      "tools": ["Read", "Grep", "Glob", "Bash", "Write", "Edit"],
+      "preload": ["planning-and-task-breakdown"],
+      "writes": [".agent-memory/runs/"],
+      "duties": {
+        "reads memory": "mem\\.py recall",
+        "reads the codebase and cites it": "`file:line`",
+        "writes a concrete spec and design": "^## Design",
+        "lists edge cases": "^## Edge cases",
+        "lists file touchpoints": "^## Touchpoints",
+        "writes measurable acceptance criteria": "Acceptance criteria:"
+      }
+    },
+    "builder": {
+      "spec": "Implements changes cleanly in small diffs, strictly scoped to the plan.",
+      "tools": ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "NotebookEdit", "Skill"],
+      "preload": ["incremental-implementation", "test-driven-development"],
+      "writes": "plan",
+      "duties": {
+        "works from the plan": "plan\\.md",
+        "keeps diffs small": "small(?:est)? (?:diff|slice|change)",
+        "touches only planned files": "only the files",
+        "writes the failing test first": "failing test",
+        "finds the root cause before fixing": "root cause",
+        "never weakens checks": "weaken"
+      }
+    },
+    "verifier": {
+      "spec": "Runs unit/integration tests, linters, typechecks, and adversarial edge-case checks; returns structured pass/fail evidence.",
+      "tools": ["Read", "Grep", "Glob", "Bash", "Write"],
+      "preload": ["verification-before-completion"],
+      "writes": [".agent-memory/runs/"],
+      "duties": {
+        "runs unit and integration tests": "unit and integration tests",
+        "runs linters": "\\blint",
+        "runs typechecks": "typecheck",
+        "runs the gate": "gate\\.py verify",
+        "runs the gate alone, so that the hook can sign it": "only command of its Bash call",
+        "probes adversarial edge cases": "adversarial",
+        "returns structured evidence": "verification\\.json"
+      }
+    },
+    "security-auditor": {
+      "spec": "Audits diffs, dependencies, auth boundaries, secrets, SSRF/injection vectors, and external skill safety before shipping.",
+      "tools": ["Read", "Grep", "Glob", "Bash", "Write", "Skill"],
+      "preload": ["differential-review"],
+      "writes": [".agent-memory/runs/"],
+      "duties": {
+        "audits the diff": "git diff",
+        "audits dependencies": "\\*\\*Dependencies",
+        "audits auth boundaries": "authentication and authorization",
+        "runs the secret scan": "secret_scan\\.py",
+        "checks SSRF": "SSRF",
+        "checks injection": "injection",
+        "checks external skills": "skill_scan\\.py",
+        "records open HIGH findings where the gate reads them": "--high <",
+        "runs the gate": "gate\\.py security",
+        "runs the gate alone, so that the hook can sign it": "only command of its Bash call"
+      }
+    },
+    "shipper": {
+      "spec": "Prepares changelogs, PR descriptions, release checklists, rollback plans, and deployment dry-runs.",
+      "tools": ["Read", "Grep", "Glob", "Bash", "Write", "Edit"],
+      "preload": ["finishing-a-development-branch", "shipping-and-launch"],
+      "writes": [".agent-memory/runs/", "CHANGELOG.md", "docs/"],
+      "duties": {
+        "confirms both gates first": "gate\\.py status",
+        "writes the changelog": "\\*\\*Changelog entry",
+        "writes it before the gates, which a later change would void": "Changelog before the gates",
+        "writes the PR description": "\\*\\*PR title and body",
+        "writes the release checklist": "\\*\\*Release checklist",
+        "writes the rollback plan": "\\*\\*Rollback plan",
+        "does the deployment dry run": "npm run cf:dry-run",
+        "ships only what the user approves": "approv"
+      }
+    },
+    "learner": {
+      "spec": "Runs post-task reflection, updates memory, scores trajectory reward, and proposes rule/hook updates.",
+      "tools": ["Read", "Grep", "Glob", "Bash", "Write", "Edit"],
+      "preload": [],
+      "writes": [".agent-memory/", ".claude/rules/learned-guardrails.md"],
+      "duties": {
+        "reflects and scores the reward": "mem\\.py reflect",
+        "logs mistakes": "mem\\.py mistake log",
+        "updates semantic memory": "mem\\.py knowledge add",
+        "updates procedural memory": "mem\\.py playbook add",
+        "closes the run into episodic memory": "mem\\.py run close",
+        "drafts guardrails": "mem\\.py promote",
+        "proposes rule and hook updates": "--proposal \"",
+        "keeps memory small": "memory-prune"
+      }
+    }
+  }
+}

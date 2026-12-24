@@ -36,3 +36,18 @@ frontend/public/models/*.vrm
 # OS
 .DS_Store
 Thumbs.db
+
+# Agent OS: raw memory logs and runtime state stay local.
+# Verified knowledge, playbooks, the guardrail registry and the README are shared.
+.agent-memory/*
+!.agent-memory/README.md
+!.agent-memory/guardrails.json
+!.agent-memory/knowledge/
+!.agent-memory/playbooks/
+.claude/settings.local.json
+
+# Wrangler local state at the repository root
+.wrangler/
+
+# Bot runner wiring with chat and user ids (copy of openbot.config.example.json)
+bot-adapter/openbot.config.json

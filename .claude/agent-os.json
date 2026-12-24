@@ -1,0 +1,270 @@
+{
+  "version": 1,
+  "base_ref": "origin/main",
+  "plan_gate": {
+    "mode": "enforce",
+    "production_paths": [
+      "backend/src/",
+      "frontend/src/",
+      "frontend/worker/",
+      "frontend/index.html",
+      "frontend/vite.config.ts",
+      "frontend/wrangler.jsonc",
+      "android/app/src/",
+      "desktop/mac/Sources/",
+      "desktop/mac/Package.swift"
+    ],
+    "min_acceptance_criteria": 1
+  },
+  "ship_gate": {
+    "mode": "enforce",
+    "require": [
+      "verify",
+      "security"
+    ],
+    "require_verify_profile": "full"
+  },
+  "fingerprint_exclude": [
+    ".agent-memory",
+    ".wrangler",
+    ".claude/rules/learned-guardrails.md"
+  ],
+  "verify": {
+    "areas": [
+      {
+        "name": "backend",
+        "paths": [
+          "backend/"
+        ],
+        "checks": [
+          {
+            "name": "ruff",
+            "argv": [
+              ".venv/bin/ruff",
+              "check",
+              "src",
+              "tests"
+            ],
+            "cwd": "backend",
+            "timeout": 300
+          },
+          {
+            "name": "pytest",
+            "argv": [
+              ".venv/bin/pytest",
+              "-q"
+            ],
+            "cwd": "backend",
+            "timeout": 1200,
+            "env": {
+              "VOICE_ENGINE": "none",
+              "STT_PROVIDER": "none",
+              "SCHEDULER_ENABLED": "false"
+            }
+          }
+        ]
+      },
+      {
+        "name": "frontend",
+        "paths": [
+          "frontend/"
+        ],
+        "checks": [
+          {
+            "name": "typecheck",
+            "argv": [
+              "npm",
+              "run",
+              "typecheck"
+            ],
+            "cwd": "frontend",
+            "timeout": 600
+          },
+          {
+            "name": "build",
+            "argv": [
+              "npm",
+              "run",
+              "build"
+            ],
+            "cwd": "frontend",
+            "timeout": 900,
+            "profile": "full"
+          }
+        ]
+      },
+      {
+        "name": "android",
+        "paths": [
+          "android/"
+        ],
+        "manual": "Build the APK and smoke-test it on the phone over adb (see android/README.md)."
+      },
+      {
+        "name": "desktop",
+        "paths": [
+          "desktop/"
+        ],
+        "manual": "Run `swift build` in desktop/mac and smoke-test the overlay."
+      },
+      {
+        "name": "agent-os",
+        "paths": [
+          ".claude/",
+          "scripts/security/",
+          "scripts/memory/",
+          "bot-adapter/",
+          "CLAUDE.md"
+        ],
+        "checks": [
+          {
+            "name": "agent-os-selftest",
+            "argv": [
+              "python3",
+              "-I",
+              "scripts/security/selftest.py"
+            ],
+            "cwd": ".",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  },
+  "security": {
+    "checks": [
+      {
+        "name": "secret-scan",
+        "argv": [
+          "python3",
+          "-I",
+          "scripts/security/secret_scan.py",
+          "--diff",
+          "{base}"
+        ],
+        "cwd": ".",
+        "blocking": true,
+        "timeout": 120
+      },
+      {
+        "name": "guard-selftest",
+        "argv": [
+          "python3",
+          "-I",
+          "scripts/security/selftest.py"
+        ],
+        "cwd": ".",
+        "blocking": true,
+        "timeout": 300
+      },
+      {
+        "name": "npm-audit",
+        "argv": [
+          "npm",
+          "audit",
+          "--omit=dev",
+          "--audit-level=high"
+        ],
+        "cwd": "frontend",
+        "blocking": false,
+        "timeout": 180,
+        "when_paths": [
+          "frontend/package.json",
+          "frontend/package-lock.json"
+        ]
+      }
+    ],
+    "require_auditor_verdict_for_risk": [
+      "med",
+      "high"
+    ],
+    "secret_scan_ignore": []
+  },
+  "retry": {
+    "max_per_signature": 3
+  },
+  "reward": {
+    "weights": {
+      "task_success": 2.0,
+      "first_pass_verification": 1.0,
+      "security_clean": 1.0,
+      "human_intervention": -0.5,
+      "retry": -0.25
+    },
+    "free_retries": 1
+  },
+  "memory": {
+    "digest_max_lines": 40,
+    "episodes_keep": 300,
+    "tool_events_keep_days": 30,
+    "rewards_keep": 500,
+    "mistakes_stale_days": 180,
+    "promote_recurrence": 2
+  },
+  "guard": {
+    "regenerable_dirs": [
+      "node_modules",
+      "dist",
+      "build",
+      ".venv",
+      "venv",
+      "__pycache__",
+      ".pytest_cache",
+      ".ruff_cache",
+      ".mypy_cache",
+      "coverage",
+      ".wrangler",
+      ".build",
+      ".gradle",
+      ".turbo",
+      ".vite",
+      ".next",
+      "tmp"
+    ],
+    "protected_ask": [
+      ".claude/settings.json",
+      ".claude/settings.local.json",
+      ".claude/agent-os.json",
+      ".claude/agents/",
+      ".claude/skills/",
+      ".claude/rules/untrusted-content.md",
+      "CLAUDE.md",
+      "scripts/security/",
+      "scripts/memory/",
+      "bot-adapter/",
+      ".git/hooks/",
+      ".github/workflows/"
+    ],
+    "protected_deny": [
+      ".agent-memory/approvals/",
+      ".agent-memory/attestations.jsonl",
+      ".agent-memory/guardrails.json"
+    ],
+    "role_write_scopes": {
+      "orchestrator": [
+        ".agent-memory/runs/"
+      ],
+      "planner": [
+        ".agent-memory/runs/"
+      ],
+      "verifier": [
+        ".agent-memory/runs/"
+      ],
+      "security-auditor": [
+        ".agent-memory/runs/"
+      ],
+      "learner": [
+        ".agent-memory/",
+        ".claude/rules/learned-guardrails.md"
+      ],
+      "shipper": [
+        ".agent-memory/runs/",
+        "CHANGELOG.md",
+        "docs/"
+      ]
+    },
+    "approval_ttl_minutes": 30,
+    "extra_ask_patterns": [],
+    "extra_deny_patterns": []
+  }
+}

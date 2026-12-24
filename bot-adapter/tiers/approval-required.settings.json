@@ -1,0 +1,22 @@
+{
+  "disableClaudeAiConnectors": true,
+  "permissions": {
+    "allow": [
+      "Bash",
+      "Edit(./**)"
+    ],
+    "deny": [
+      "WebFetch",
+      "WebSearch",
+      "Monitor"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true,
+    "allowUnsandboxedCommands": false,
+    "failIfUnavailable": true,
+    "excludedCommands": ["git push *"],
+    "network": {"allowedDomains": ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"]}
+  }
+}

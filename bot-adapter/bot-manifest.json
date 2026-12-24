@@ -1,0 +1,83 @@
+{
+  "name": "rin-agent-os",
+  "version": 1,
+  "description": "Claude Code with the Agent OS protocol, run headless behind a chat bot. One conversation per chat and tier; risky steps pause until a person approves them in the chat.",
+  "runtime": {
+    "command": ["bot-adapter/run_agent.sh", "run", "--json-stdin"],
+    "cwd": "repository root",
+    "stdin": "one request object (bot-adapter/schemas/request.schema.json)",
+    "stdout": "one response object (bot-adapter/schemas/response.schema.json)",
+    "exit_codes": {"0": "done (ok, needs_approval, approved, denied, busy)", "1": "run failed (error, timeout, budget_exceeded, max_turns)", "2": "invalid request"},
+    "webhook": {
+      "start": ["bot-adapter/run_agent.sh", "serve", "--port", "8787"],
+      "bind": "127.0.0.1 only",
+      "auth": "Authorization: Bearer <AGENT_OS_WEBHOOK_TOKEN from the bot host's environment>",
+      "routes": {
+        "POST /run": "request object",
+        "POST /approve": "{\"id\", \"session\", \"approver\", \"no_resume\"?}",
+        "POST /deny": "{\"id\", \"session\", \"approver\", \"reason\"?, \"no_resume\"?}",
+        "POST /reset": "{\"session\"}",
+        "GET /approvals?session=<id>": "pending approvals",
+        "GET /health": "liveness and lock state"
+      }
+    }
+  },
+  "defaults": {"tier": "read-only", "max_message_chars": 8000, "daily_budget_usd": 10},
+  "child_env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
+  "tiers": {
+    "read-only": {
+      "description": "Answers questions about the code, memory and gate status. No edits, no web, read-only shell commands only, inside Claude Code's sandbox.",
+      "settings": "bot-adapter/tiers/read-only.settings.json",
+      "permission_mode": "dontAsk",
+      "tools": ["Read", "Grep", "Glob", "Bash"],
+      "agents": [],
+      "max_turns": 15,
+      "max_budget_usd": 0.75,
+      "session_budget_usd": 5,
+      "timeout_s": 300,
+      "write_lock": false
+    },
+    "dev-safe": {
+      "description": "Edits and tests inside the repository. Shell commands run in Claude Code's sandbox (no network, writes only inside the repository). No commits, pushes, deploys, installs or web access: steps that need approval are refused.",
+      "settings": "bot-adapter/tiers/dev-safe.settings.json",
+      "permission_mode": "dontAsk",
+      "tools": ["Read", "Grep", "Glob", "Bash", "Edit", "Write", "NotebookEdit", "Skill", "Agent"],
+      "agents": ["planner", "builder", "verifier"],
+      "max_turns": 40,
+      "max_budget_usd": 3,
+      "session_budget_usd": 15,
+      "timeout_s": 1200,
+      "write_lock": true
+    },
+    "approval-required": {
+      "description": "Everything dev-safe can do, plus commits and steps that need a person: each such step pauses with an approval id until someone allowed to approve answers /approve or /deny in the chat. Approved steps run once, in that chat only.",
+      "settings": "bot-adapter/tiers/approval-required.settings.json",
+      "permission_mode": null,
+      "tools": ["Read", "Grep", "Glob", "Bash", "Edit", "Write", "NotebookEdit", "Skill", "Agent"],
+      "agents": ["orchestrator", "planner", "builder", "verifier", "security-auditor", "shipper", "learner"],
+      "max_turns": 60,
+      "max_budget_usd": 5,
+      "session_budget_usd": 25,
+      "timeout_s": 1800,
+      "write_lock": true
+    }
+  },
+  "chat_commands": {
+    "/approve <id>": "run_agent.sh approve <id> --session <chat> --approver <user>  (approvers only)",
+    "/deny <id> [reason]": "run_agent.sh deny <id> --session <chat> --approver <user> --reason <reason>  (approvers only)",
+    "/approvals": "run_agent.sh approvals --session <chat>",
+    "/reset": "run_agent.sh reset --session <chat>  (forgets the conversation, cancels its approvals)"
+  },
+  "escalation": {
+    "needs_approval": "Paused: approval {id} is needed to run `{action}` ({reason}). Someone allowed to approve can reply /approve {id} or /deny {id} within {minutes} minutes.",
+    "tier_denied": "Stopped short: '{step}' is not allowed in the {tier} tier. Ask an operator to run it in the approval-required tier.",
+    "timeout": "The agent ran out of time ({seconds} s) and was stopped. Send a narrower request, or reply 'continue'.",
+    "max_turns": "The agent reached its step limit ({turns} steps). Reply 'continue' to let it go on.",
+    "budget": "The agent reached this message's budget (${limit}). Reply 'continue' to go on.",
+    "session_budget": "This chat reached its budget (${limit}). An operator can start over with /reset.",
+    "daily_budget": "The bot reached today's budget (${limit}). It is available again tomorrow (UTC).",
+    "busy": "The agent is still working on an earlier message; wait for that reply first.",
+    "hooks_unverified": "Safety check failed: the Agent OS hooks did not run, so the bot locked itself. An operator must run 'run_agent.sh doctor' and then 'run_agent.sh unlock --by <name>'.",
+    "error": "The agent could not finish ({detail}). An operator can look at .agent-memory/bot/runs.jsonl."
+  }
+}

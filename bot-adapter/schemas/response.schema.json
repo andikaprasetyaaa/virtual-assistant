@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent-os/bot-adapter/response.schema.json",
+  "title": "Agent OS bot runner response",
+  "description": "One object per command on stdout (or as the webhook body). Show 'text' to the chat; when 'escalation' is set, show its message too.",
+  "type": "object",
+  "required": ["status"],
+  "properties": {
+    "status": {
+      "enum": ["ok", "needs_approval", "approved", "denied", "busy", "info", "error", "timeout", "budget_exceeded", "max_turns", "invalid"],
+      "description": "needs_approval: the run paused; post the escalation message and wait for /approve or /deny. invalid: the request was refused (exit 2)."
+    },
+    "session": {"type": "string"},
+    "tier": {"type": "string"},
+    "text": {"type": "string", "description": "The agent's reply with secrets redacted, or the reason for the status."},
+    "approvals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "action"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^A-[0-9a-f]{6}$"},
+          "tool": {"type": "string"},
+          "action": {"type": "string", "description": "The exact step (redacted) that runs once if approved."},
+          "reason": {"type": "string"},
+          "rule": {"type": "string"},
+          "requested_at": {"type": "string"},
+          "valid_minutes": {"type": "integer"}
+        }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "description": "Set by approve and deny.",
+      "properties": {"id": {"type": "string"}, "action": {"type": "string"}, "decision": {"enum": ["approve", "deny"]}, "approver": {"type": "string"}}
+    },
+    "blocked": {
+      "type": "array",
+      "description": "Steps the Agent OS guard refused or paused in this run.",
+      "items": {"type": "object", "properties": {"tool": {"type": "string"}, "action": {"type": "string"}, "rule": {"type": "string"}, "reason": {"type": "string"}}}
+    },
+    "permission_denials": {
+      "type": "array",
+      "description": "Tool calls Claude Code denied in this run (tool name and redacted input).",
+      "items": {"type": "object", "properties": {"tool": {"type": "string"}, "input": {"type": "string"}}}
+    },
+    "claude_session_id": {"type": ["string", "null"]},
+    "cost_usd": {"type": "number"},
+    "turns": {"type": "integer"},
+    "hooks_verified": {"type": "boolean", "description": "True when the Agent OS hooks provably ran in this run."},
+    "handoff": {
+      "type": ["object", "null"],
+      "description": "The role agent's structured handoff (the contract in CLAUDE.md), taken out of 'text'. Null when no role agent ran or it ended without a valid one.",
+      "required": ["agent", "run_id", "status", "summary", "artifacts", "evidence", "failure_signatures", "next"],
+      "properties": {
+        "agent": {"type": "string"},
+        "run_id": {"type": "string"},
+        "status": {"enum": ["pass", "fail", "blocked", "needs_input"], "description": "needs_input: ask the chat user the question in 'text' and send the answer as the next message."},
+        "summary": {"type": "string"},
+        "artifacts": {"type": "array"},
+        "evidence": {"type": "array"},
+        "failure_signatures": {"type": "array"},
+        "next": {"type": "string", "description": "The role that continues, or 'human'."}
+      }
+    },
+    "session_reset": {"type": "boolean", "description": "The old conversation was gone, so a new one was started."},
+    "escalation": {
+      "type": ["object", "null"],
+      "properties": {
+        "kind": {"enum": ["needs_approval", "tier_denied", "timeout", "max_turns", "budget", "session_budget", "daily_budget", "busy", "hooks_unverified", "error"]},
+        "message": {"type": "string", "description": "Ready-made chat text from bot-manifest.json."}
+      }
+    },
+    "checks": {"type": "array", "description": "doctor and unlock results."},
+    "sessions": {"type": "object", "description": "sessions command: conversation map."},
+    "locked": {"type": "boolean"}
+  }
+}

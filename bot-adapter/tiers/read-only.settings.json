@@ -1,0 +1,40 @@
+{
+  "disableClaudeAiConnectors": true,
+  "permissions": {
+    "allow": [
+      "Bash(git status)",
+      "Bash(git status *)",
+      "Bash(git diff)",
+      "Bash(git diff *)",
+      "Bash(git log)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(ls)",
+      "Bash(ls *)",
+      "Bash(python3 -I scripts/memory/mem.py recall *)",
+      "Bash(python3 scripts/memory/mem.py recall *)",
+      "Bash(python3 -I scripts/memory/mem.py run status*)",
+      "Bash(python3 scripts/memory/mem.py run status*)",
+      "Bash(python3 -I scripts/memory/mem.py knowledge list*)",
+      "Bash(python3 scripts/memory/mem.py knowledge list*)",
+      "Bash(python3 -I scripts/memory/gate.py status*)",
+      "Bash(python3 scripts/memory/gate.py status*)"
+    ],
+    "deny": [
+      "Edit",
+      "WebFetch",
+      "WebSearch",
+      "Monitor",
+      "Bash(git diff *--output*)",
+      "Bash(git log *--output*)",
+      "Bash(git show *--output*)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": false,
+    "allowUnsandboxedCommands": false,
+    "failIfUnavailable": true,
+    "network": {"allowedDomains": []}
+  }
+}

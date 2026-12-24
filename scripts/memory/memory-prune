@@ -1,0 +1,6 @@
+#!/bin/sh
+# Compact the Agent OS memory: archive old episodes and evaluations, retire stale one-off mistakes,
+# deduplicate knowledge, expire approvals, and rebuild the short digest injected at session start.
+#   scripts/memory/memory-prune --dry-run    show what would change
+#   scripts/memory/memory-prune              do it
+exec python3 -I "$(dirname "$0")/mem.py" prune "$@"

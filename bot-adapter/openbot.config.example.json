@@ -1,0 +1,61 @@
+{
+  "_about": "Example wiring of the Agent OS bot runner into Open Bot or any chat runtime. Copy it to bot-adapter/openbot.config.json (git-ignored) and fill in your own ids. Keep secrets in the bot host's environment or secret store, never in this file.",
+  "agent": {
+    "name": "rin-agent-os",
+    "manifest": "bot-adapter/bot-manifest.json",
+    "workdir": "/absolute/path/to/the/repository",
+    "transport": "process",
+    "process": {
+      "command": ["bot-adapter/run_agent.sh", "run", "--json-stdin"],
+      "stdin": "request object (schemas/request.schema.json)",
+      "stdout": "response object (schemas/response.schema.json)",
+      "kill_after_s": 1900
+    },
+    "webhook_alternative": {
+      "start": ["bot-adapter/run_agent.sh", "serve", "--port", "8787"],
+      "url": "http://127.0.0.1:8787",
+      "token_env": "AGENT_OS_WEBHOOK_TOKEN"
+    }
+  },
+  "environment": {
+    "AGENT_OS_MAX_TIER": "approval-required",
+    "AGENT_OS_CLAUDE_BIN": "(optional) absolute path to the claude binary when it is not on PATH",
+    "AGENT_OS_WEBHOOK_TOKEN": "(webhook only) 32+ random characters from the secret store",
+    "CLAUDE_CODE_OAUTH_TOKEN": "(optional) from 'claude setup-token' when the host has no interactive claude login"
+  },
+  "sessions": {
+    "key": "{platform}:{chat_id}",
+    "_note": "One key per chat. The runner keeps a separate conversation for each tier used in a chat."
+  },
+  "tiers": {
+    "_rule": "The run's tier is the lower of the chat's tier and the sender's tier.",
+    "default": "read-only",
+    "chats": {"telegram:-1001234567890": "dev-safe"},
+    "users": {"telegram:111111111": "approval-required", "telegram:222222222": "dev-safe"}
+  },
+  "approvers": ["telegram:111111111"],
+  "commands": {
+    "/approve": {"argv": ["approve", "{id}", "--session", "{session}", "--approver", "{user}"], "who": "approvers"},
+    "/deny": {"argv": ["deny", "{id}", "--session", "{session}", "--approver", "{user}", "--reason", "{rest}"], "who": "approvers"},
+    "/approvals": {"argv": ["approvals", "--session", "{session}"], "who": "anyone in the chat"},
+    "/reset": {"argv": ["reset", "--session", "{session}"], "who": "approvers"}
+  },
+  "rendering": {
+    "ok": "{text}",
+    "needs_approval": "{text}\n\n{escalation.message}",
+    "approved": "{text}",
+    "denied": "{text}",
+    "busy": "{escalation.message}",
+    "timeout": "{text}\n\n{escalation.message}",
+    "max_turns": "{text}\n\n{escalation.message}",
+    "budget_exceeded": "{escalation.message}",
+    "error": "{escalation.message}",
+    "invalid": "Request refused: {text}",
+    "always": "Also show {escalation.message} whenever escalation is set."
+  },
+  "operator_alerts": {
+    "on_status": ["error"],
+    "on_escalation": ["hooks_unverified", "daily_budget"],
+    "send_to": "the operator's private chat"
+  }
+}

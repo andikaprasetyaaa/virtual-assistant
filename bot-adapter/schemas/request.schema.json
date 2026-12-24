@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent-os/bot-adapter/request.schema.json",
+  "title": "Agent OS bot run request",
+  "description": "What the chat runtime sends to 'run_agent.sh run --json-stdin' or POST /run. The runtime decides the tier from the chat and the user; the runner only lowers limits, never raises them.",
+  "type": "object",
+  "required": ["session", "message"],
+  "additionalProperties": false,
+  "properties": {
+    "session": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9:._@-]{0,127}$",
+      "description": "Stable chat id, e.g. tg:123456789 or slack:T01-C02. The runner keeps one Claude Code conversation per session and tier."
+    },
+    "message": {"type": "string", "minLength": 1, "maxLength": 8000, "description": "The chat user's message, as typed."},
+    "tier": {"enum": ["read-only", "dev-safe", "approval-required"], "default": "read-only"},
+    "agent": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,40}$",
+      "description": "Optional role agent from .claude/agents/ that bot-manifest.json enables for the tier. The chat keeps it for later messages in that tier until /reset."
+    },
+    "max_turns": {"type": "integer", "minimum": 1, "description": "Lower than the tier's cap, or ignored."},
+    "max_budget_usd": {"type": "number", "exclusiveMinimum": 0, "description": "Lower than the tier's cap, or ignored."},
+    "timeout_s": {"type": "integer", "minimum": 1, "description": "Lower than the tier's cap, or ignored."}
+  }
+}
