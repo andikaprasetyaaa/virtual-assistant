@@ -11,6 +11,7 @@ import certifi
 from neo4j import (
     AsyncDriver,
     AsyncGraphDatabase,
+    AsyncSession,
     NotificationDisabledClassification,
     TrustCustomCAs,
 )
@@ -107,7 +108,11 @@ class NullKnowledgeGraphRepository(KnowledgeGraphRepository):
         return 0
 
     async def link_similar_conversations(
-        self, *, min_similarity: float, top_k: int, note_min_similarity: float | None = None
+        self,
+        *,
+        min_similarity: float,
+        top_k: int,
+        note_min_similarity: float | None = None,
     ) -> tuple[int, int]:
         return 0, 0
 
@@ -189,6 +194,13 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                     )
                 except Exception as exc:
                     logger.warning("Neo4j schema/index statement skipped (%s): %s", stmt[:48], exc)
+
+    def session(self) -> AsyncSession:
+        """A session on the configured database, for the other repositories that share this driver."""
+        return self._ensure_driver().session(
+            database=self._settings.neo4j_database,
+            notifications_disabled_classifications=[NotificationDisabledClassification.DEPRECATION],
+        )
 
     async def close(self) -> None:
         if self._driver is not None:
@@ -573,7 +585,11 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
         return filled
 
     async def link_similar_conversations(
-        self, *, min_similarity: float, top_k: int, note_min_similarity: float | None = None
+        self,
+        *,
+        min_similarity: float,
+        top_k: int,
+        note_min_similarity: float | None = None,
     ) -> tuple[int, int]:
         if not self.is_enabled:
             return 0, 0
@@ -604,7 +620,10 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                         YIELD node AS b, score
                         WITH a, b, 2 * score - 1 AS sim
                         WHERE b <> a
-                          AND sim >= CASE WHEN a.source_ai = 'rin' OR b.source_ai = 'rin'
+                          AND (a.project IS NULL OR b.project IS NULL OR a.project <> b.project)
+                          AND sim >= CASE WHEN a.source_ai = 'project' OR b.source_ai = 'project'
+                                          THEN $project_min_sim
+                                          WHEN a.source_ai = 'rin' OR b.source_ai = 'rin'
                                           THEN $note_min_sim ELSE $min_sim END
                         WITH CASE WHEN a.conv_key < b.conv_key THEN a ELSE b END AS x,
                              CASE WHEN a.conv_key < b.conv_key THEN b ELSE a END AS y, sim
@@ -615,6 +634,7 @@ class Neo4jAuraKnowledgeGraphRepository(KnowledgeGraphRepository):
                         k=top_k + 1,
                         min_sim=min_similarity,
                         note_min_sim=note_min,
+                        project_min_sim=self._settings.project_link_min_similarity,
                     )
                 ).consume()
             res = await session.run(

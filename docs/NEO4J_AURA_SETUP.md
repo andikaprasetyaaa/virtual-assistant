@@ -96,6 +96,39 @@ Start the backend (`uvicorn`), then upload any `.zip`, `.json`, `.md`, or `.txt`
 - `GET /api/v1/graph/subgraph?limit=80` — fetch nodes & edges for visualization
 - `GET /api/v1/graph/imports` — inspect SQLite import checkpoints
 
+### Project knowledge
+
+Rin's developer and ADLC heads ([RIN_HEADS.md](RIN_HEADS.md)) know your own projects. A CLI on your Mac
+reads your git repositories and writes them to AuraDB with the same bge-m3 vectors:
+
+```bash
+cd backend
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_projects --list                      # what it found, and what it leaves out
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_projects --dry-run --dump /tmp/dump  # the exact text, without uploading anything
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_projects                             # personal projects; only changed text is embedded
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_projects --only virtual-assisten     # one project; repeat --only for more
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_projects --search "aturan diskon" --project kasir
+.venv/bin/python -m rin_assistant.interfaces.cli.embed_projects --forget kasir              # or --forget-all
+```
+
+```text
+(:CodeProject)-[:HAS_DOC]->(:Conversation:ProjectDoc)-[:HAS_CHUNK]->(:Chunk:ProjectChunk)
+(:CodeProject)-[:USES]->(:Tech)      (:ProjectDoc)-[:SIMILAR_TO]->(:Conversation)
+```
+
+- **Read:** git-tracked documents, manifests, commit messages (subject and first paragraph), the list of file
+  paths, and a *code map*: per source file its first doc sentence, function signatures, type fields and key names.
+- **Never read into it:** function bodies, default values, literals, untracked files, anything named like a
+  secret. Text also passes the secret sanitizer, before it is shortened.
+- **Company projects** (`--scope work`) are listed but not uploaded unless you ask for that scope. A project
+  counts as one when an organization hosts it, or when its name, remote, manifests or documents name a company from
+  `PROJECT_WORK_MARKERS`. Set that in `.env` first, for example `PROJECT_WORK_MARKERS=PT Contoh,Toko Contoh`, or `none`:
+  without it the command stops, because it could not tell company material apart.
+- **Personal projects that name the company in code or commits** are skipped with a note that says where. If you
+  want Rin to know one, name it with `--only`. A project that is already stored stays until you `--forget` it.
+- It is a snapshot. Run the command again after a stretch of work; Rin mentions the sync date.
+- `/api/v1/graph/*` returns none of it, only `/api/v1/projects` does. Both need the owner key.
+
 ---
 
 ## 5. Semantic Memory: Embed Chats Locally (no Gemini, no cloud API)
@@ -151,7 +184,7 @@ npx wrangler secret put RIN_ACCESS_KEY    # a long random key, e.g. `openssl ran
 npx wrangler secret put NEO4J_URI         # plus NEO4J_USERNAME, NEO4J_PASSWORD, NEO4J_DATABASE
 ```
 
-- Web: Cockpit → Brain → **Chat AI**, enter the key once; the Worker keeps it in an HttpOnly cookie.
+- Web: enter the key once on the card in Workspace; the Worker keeps it in an HttpOnly cookie.
   Rin then uses relevant past chats as context in web chat, and in voice calls (Gemini Live) she gets
   a `search_past_chats` tool she calls when you bring up something from before. Each call also starts
   with the last 20 messages of the session, so it carries on from the previous chat or call.
@@ -161,7 +194,7 @@ npx wrangler secret put NEO4J_URI         # plus NEO4J_USERNAME, NEO4J_PASSWORD,
   stored in D1 as before, and for the owner they are also written to AuraDB as
   `(:Conversation:Note {source_ai: 'rin', data_kind: 'memory'|'knowledge'})` with embedded chunks,
   linked `SIMILAR_TO` to related chats right away. Cockpit edits and deletes of memories and knowledge
-  docs follow them there. Guests' saves stay in D1 only.
+  docs follow them there. Without the key none of this happens; only that visitor's own conversation is stored, apart from yours.
 
 ```cypher
 MATCH p = (n:Note)-[:SIMILAR_TO]-(:Conversation) RETURN p;
@@ -169,7 +202,8 @@ MATCH p = (n:Note)-[:SIMILAR_TO]-(:Conversation) RETURN p;
 - Telegram: only chats listed in `TELEGRAM_CHAT_IDS` get past-chat context.
 - API: `GET /api/v1/memory/search?q=...` with header `X-Rin-Key: <key>`; `GET /api/v1/memory/status`.
 
-Without `RIN_ACCESS_KEY` the memory stays locked and Rin works as before.
+The same key guards everything else of yours in the Worker: without it only a chat with a Rin who knows nothing
+about you is left ([RIN_HEADS.md](RIN_HEADS.md#the-lock)).
 
 ### Self-learning (nightly reflection)
 
@@ -183,6 +217,7 @@ calls and the allow-listed Telegram chat; never guests' sessions) and saves:
 | Facts about you | D1 memory (preference, habit, goal, …), mirrored to AuraDB | "Dika memakai dataset Liputan6 …" |
 | Lessons: your corrections | D1 memory, category `lesson`, importance 5; every chat and call prompt tells Rin to follow them | "Kalau Dika tanya hal teknis, jawab maksimal 3 kalimat dulu" |
 | Knowledge worth keeping | D1 knowledge doc tagged `auto-belajar`, mirrored to AuraDB | project details, how-tos |
+| A stretch of a long conversation, as soon as it leaves the prompt | AuraDB note `rin:talk-<session>-<time>`, linked `SIMILAR_TO`; the messages stay in D1 | "Obrolan 2026-12-20: memilih SQLite untuk kasir …" |
 | A summary of the conversation | AuraDB journal note `rin:journal-<session>-<time>`, linked `SIMILAR_TO` | "Obrolan dengan Rin 2026-12-17: …" |
 
 - Brain: `REFLECTION_PROVIDER` (`deepseek` by default, Gemini as fallback; `gemini` flips it).

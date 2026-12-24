@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from rin_assistant.domain.entities.knowledge_graph import (
+    AISource,
     ConversationLinkReport,
     EmbeddingBatchReport,
     KnowledgeChunk,
@@ -29,6 +30,7 @@ from rin_assistant.domain.ports.knowledge_graph import (
     KnowledgeGraphRepository,
     TextEmbedderPort,
 )
+from rin_assistant.domain.services.document_chunker import DOC_CHUNKER_VERSION, chunk_document
 from rin_assistant.domain.services.knowledge_chunker import (
     CHUNKER_VERSION,
     chunk_conversation,
@@ -71,12 +73,18 @@ class KnowledgeEmbeddingUseCase:
 
     def _fingerprint(self, conv: NormalizedConversation) -> str:
         h = hashlib.sha256(conv.content_hash().encode())
+        if conv.source_ai is AISource.PROJECT:
+            h.update(f"|{self._embedder.model_name}|{DOC_CHUNKER_VERSION}".encode())
+            return h.hexdigest()
+        # Changing this line re-embeds every stored chat on the next run.
         h.update(
             f"|{self._embedder.model_name}|{CHUNKER_VERSION}|{self._max_message_chars}|{self._target_chunk_chars}".encode()
         )
         return h.hexdigest()
 
     def chunk(self, conv: NormalizedConversation) -> list[KnowledgeChunk]:
+        if conv.source_ai is AISource.PROJECT:
+            return chunk_document(conv)
         return chunk_conversation(
             conv, max_message_chars=self._max_message_chars, target_chars=self._target_chunk_chars
         )
@@ -205,7 +213,9 @@ class KnowledgeEmbeddingUseCase:
         # Chats embedded before conversation vectors existed get theirs from the stored chunks.
         backfilled = await self._graph.backfill_conversation_embeddings()
         linked, links = await self._graph.link_similar_conversations(
-            min_similarity=min_similarity, top_k=top_k, note_min_similarity=note_min_similarity
+            min_similarity=min_similarity,
+            top_k=top_k,
+            note_min_similarity=note_min_similarity,
         )
         return ConversationLinkReport(
             conversations_linked=linked,

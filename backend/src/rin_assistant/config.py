@@ -90,6 +90,20 @@ class Settings(BaseSettings):
     # Links that touch a note Rin saved (source "rin"): a short note vs a whole chat scores lower.
     knowledge_note_link_min_similarity: float = Field(default=0.70, ge=0.0, le=1.0)
 
+    # Project knowledge (embed_projects): where Andika's repositories live and which ones are his.
+    # Repositories hosted under any other account, or whose documentation names the company, count
+    # as company material ("work") and are only uploaded when he asks for that scope.
+    project_roots: str = Field(default="~/Andika,~/Projects,~/OpenBot/Agents")
+    project_personal_accounts: str = Field(default="andikaprasetyaaa")
+    project_author_names: str = Field(
+        default="andikaprasetyaaa,Andika,Andika Prasetya,I Putu Andika Prasetya,Dika"
+    )
+    # The names of the companies he works for, or "none". Only in .env: this repository is public.
+    project_work_markers: str = Field(default="")
+    # SIMILAR_TO between a project document and a past chat or another project's document. On his
+    # projects, links below 0.74 were mostly "both are technical text".
+    project_link_min_similarity: float = Field(default=0.74, ge=0.0, le=1.0)
+
     # API Server
     api_host: str = Field(default="0.0.0.0")
     api_port: int = Field(default=8000, ge=1, le=65535)

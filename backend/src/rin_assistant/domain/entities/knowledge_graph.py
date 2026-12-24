@@ -19,6 +19,8 @@ class AISource(StrEnum):
     MARKDOWN = "markdown"
     GENERIC_JSON = "generic_json"
     RIN = "rin"
+    # Documents of Andika's own software projects (see ProjectKnowledge), not a chat.
+    PROJECT = "project"
 
 
 class EntityType(StrEnum):

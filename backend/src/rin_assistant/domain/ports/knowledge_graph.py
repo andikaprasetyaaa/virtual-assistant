@@ -96,11 +96,17 @@ class KnowledgeGraphRepository(ABC):
 
     @abstractmethod
     async def link_similar_conversations(
-        self, *, min_similarity: float, top_k: int, note_min_similarity: float | None = None
+        self,
+        *,
+        min_similarity: float,
+        top_k: int,
+        note_min_similarity: float | None = None,
     ) -> tuple[int, int]:
         """Rebuilds SIMILAR_TO between conversations from their vectors: each one links to its
         ``top_k`` nearest conversations whose cosine similarity is at least ``min_similarity``
-        (``note_min_similarity`` when either side is a note Rin saved, source "rin").
+        (``note_min_similarity`` when either side is a note Rin saved, source "rin";
+        the adapter's own threshold when either side is a project document, and never between two
+        documents of the same project, which their project node already ties together).
         Returns ``(conversations_linked, links_written)``."""
         ...
 

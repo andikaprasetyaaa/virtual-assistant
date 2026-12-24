@@ -32,6 +32,7 @@ dependencies = [
 [project.scripts]
 rin-import-chats = "rin_assistant.interfaces.cli.import_chats:main"
 rin-embed-knowledge = "rin_assistant.interfaces.cli.embed_knowledge:main"
+rin-embed-projects = "rin_assistant.interfaces.cli.embed_projects:main"
 
 [project.optional-dependencies]
 # Local embeddings for semantic memory (BAAI/bge-m3 on Apple GPU / CUDA / CPU): no cloud API.
