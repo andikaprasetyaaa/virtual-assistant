@@ -4,10 +4,12 @@ import {
   Brain,
   CheckSquare,
   Cpu,
+  FileText,
   Layers,
   MessageSquare,
   ShieldAlert,
   Volume2,
+  Workflow,
   X,
 } from 'lucide-react';
 import type {
@@ -21,70 +23,27 @@ import type {
   Ticket,
   TicketAuditResponse,
 } from '../types/assistant';
+import type { HeadMode } from '../types/workbench';
+import { type Workbench, headLabel } from '../hooks/useWorkbench';
 import { BrainPanel } from './BrainPanel';
+import { ChatComposer } from './ChatComposer';
+import { HEAD_ICON, HEAD_TONE, HeadSwitch } from './HeadSwitch';
 import { OrchestratorPanel } from './OrchestratorPanel';
+import { OwnerUnlock } from './OwnerUnlock';
 import { RemindersPanel } from './RemindersPanel';
+import { RichText } from './RichText';
 import { TicketsPanel } from './TicketsPanel';
+import { type RunTarget, WorkbenchPanel } from './WorkbenchPanel';
 
-type TabId = 'chat' | 'tickets' | 'reminders' | 'brain' | 'orchestrator';
-
-const URL_SPLIT = /(https?:\/\/[^\s<>"'`]+)/g;
-
-function shortUrl(raw: string): string {
-  try {
-    const u = new URL(raw);
-    const path = u.pathname.length > 1 ? u.pathname : '';
-    return `${u.hostname.replace(/^www\./, '')}${path.length > 28 ? `${path.slice(0, 28)}…` : path}`;
-  } catch {
-    return raw;
-  }
-}
-
-/** Split sentence punctuation (and unbalanced closing brackets) that directly follows a URL. */
-function splitTrailing(raw: string): [string, string] {
-  let href = raw;
-  let tail = '';
-  const count = (s: string, ch: string) => s.split(ch).length - 1;
-  while (href.length > 0) {
-    const ch = href[href.length - 1];
-    const unbalanced =
-      (ch === ')' && count(href, '(') < count(href, ')')) || (ch === ']' && count(href, '[') < count(href, ']'));
-    if (!'.,;:!?'.includes(ch) && !unbalanced) break;
-    tail = ch + tail;
-    href = href.slice(0, -1);
-  }
-  return [href, tail];
-}
-
-/** Chat text with http(s) links made clickable (e.g. the "Sumber:" list after a web search). */
-function LinkifiedText({ text }: { text: string }) {
-  return (
-    <>
-      {text.split(URL_SPLIT).map((part, i) => {
-        if (i % 2 === 0) return <React.Fragment key={i}>{part}</React.Fragment>;
-        const [href, tail] = splitTrailing(part);
-        return (
-          <React.Fragment key={i}>
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={href}
-              className="break-all text-pink-300 underline decoration-pink-300/40 underline-offset-2 hover:text-pink-200"
-            >
-              {shortUrl(href)}
-            </a>
-            {tail}
-          </React.Fragment>
-        );
-      })}
-    </>
-  );
-}
+export type CockpitTab = 'chat' | 'work' | 'tickets' | 'reminders' | 'brain' | 'orchestrator';
 
 interface CockpitDrawerProps {
   open: boolean;
   onClose: () => void;
+  tab: CockpitTab;
+  onTabChange: (tab: CockpitTab) => void;
+  workbench: Workbench;
+  isThinking: boolean;
   messages: ChatMessage[];
   tickets: Ticket[];
   reminders: Reminder[];
@@ -99,10 +58,20 @@ interface CockpitDrawerProps {
   onRequestNotifications: () => void;
   onTriggerTestCall: () => void;
   onTriggerTestTelegram: () => Promise<void>;
-  onQuickPrompt: (prompt: string) => void;
-  onReplayMessage: (text: string, emotion?: ChatMessage['emotion']) => void;
+  /** Sends a message, with another head than the current one when given. */
+  onQuickPrompt: (prompt: string, head?: HeadMode) => void;
+  onReplayMessage: (message: ChatMessage) => void;
   onRefreshAll: () => void;
   onAuditResult: (res: TicketAuditResponse) => void;
+}
+
+function HeadBadge({ head }: { head: HeadMode }) {
+  const Icon = HEAD_ICON[head];
+  return (
+    <p className={`mb-1.5 flex items-center gap-1 text-[10px] font-medium ${HEAD_TONE[head]}`}>
+      <Icon className="h-3 w-3" /> {headLabel(head)}
+    </p>
+  );
 }
 
 const STARTER_PROMPTS = [
@@ -112,9 +81,27 @@ const STARTER_PROMPTS = [
   'Ingat preferensi: deep work pagi jam 09:00-12:00 tanpa meeting',
 ];
 
+/** Without the key Rin talks and looks things up; what is his stays closed. */
+const GUEST_PROMPTS = [
+  'Kamu bisa bantu apa saja?',
+  'Cari berita teknologi hari ini, rangkum tiga yang paling penting',
+  'Jelaskan cara kerja RAG dengan bahasa sederhana',
+];
+
+const LOCKED_TABS: Partial<Record<CockpitTab, string>> = {
+  work: 'Project dan ADLC cuma untuk Andika.',
+  tickets: 'Daftar tugas ini cuma untuk Andika.',
+  reminders: 'Alarm dan pengingat cuma untuk Andika.',
+  brain: 'Ingatan dan pengetahuan Rin cuma untuk Andika.',
+};
+
 export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
   open,
   onClose,
+  tab,
+  onTabChange: setTab,
+  workbench,
+  isThinking,
   messages,
   tickets,
   reminders,
@@ -134,22 +121,37 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
   onRefreshAll,
   onAuditResult,
 }) => {
-  const [tab, setTab] = useState<TabId>('chat');
+  const [runTarget, setRunTarget] = useState<RunTarget | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (tab === 'chat') {
       endRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages, tab]);
+  }, [messages, isThinking, open, tab]);
 
   if (!open) return null;
+
+  const locked = workbench.status === 'locked';
+  const closed = locked ? LOCKED_TABS[tab] : undefined;
 
   const activeTicketCount = tickets.filter((t) => t.status !== 'done' && t.status !== 'cancelled').length;
   const pendingRemCount = reminders.filter((r) => r.status === 'pending' || r.status === 'snoozed').length;
 
-  const tabs: Array<{ id: TabId; label: string; icon: React.ReactNode; badge?: number }> = [
+  const waitingGates = workbench.runs.filter((r) => r.waiting_gate).length;
+  const openRun = (target: RunTarget) => {
+    setRunTarget(target);
+    setTab('work');
+  };
+  const ask = (text: string, head: HeadMode) => {
+    // In Auto, Rin finds the right head from the message itself; only a pinned head has to change.
+    onQuickPrompt(text, workbench.mode === 'auto' ? undefined : head);
+    setTab('chat');
+  };
+
+  const tabs: Array<{ id: CockpitTab; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'chat', label: 'Chat', icon: <MessageSquare className="h-3.5 w-3.5" /> },
+    { id: 'work', label: 'Project', icon: <Workflow className="h-3.5 w-3.5" />, badge: waitingGates || undefined },
     {
       id: 'tickets',
       label: 'Tickets',
@@ -192,7 +194,7 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-5 gap-1 rounded-2xl bg-white/5 p-1">
+        <div className="grid grid-cols-6 gap-1 rounded-2xl bg-white/5 p-1">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -224,12 +226,21 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
               {messages.length === 0 ? (
                 <div className="space-y-3 pt-2">
                   <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5 text-xs leading-relaxed text-slate-200">
-                    Halo! Aku siap jadi partner berpikir kritis, mengatur ticket &amp; deadline,
-                    dan mengingatkan langkah breakdown kamu. Coba salah satu prompt di bawah atau
-                    langsung klik tombol <b>Mic</b>!
+                    {locked ? (
+                      <>
+                        Halo! Kita bisa ngobrol dan cari info di web. Tugas, ingatan dan project Andika baru
+                        terbuka dengan kunci akses, di tab <b>Project</b>.
+                      </>
+                    ) : (
+                      <>
+                        Halo! Aku siap jadi partner berpikir kritis, mengatur ticket &amp; deadline,
+                        dan mengingatkan langkah breakdown kamu. Coba salah satu prompt di bawah atau
+                        langsung klik tombol <b>Mic</b>!
+                      </>
+                    )}
                   </div>
                   <div className="space-y-1.5">
-                    {STARTER_PROMPTS.map((p) => (
+                    {(locked ? GUEST_PROMPTS : STARTER_PROMPTS).map((p) => (
                       <button
                         key={p}
                         type="button"
@@ -248,15 +259,35 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
                     className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
                   >
                     <div
-                      className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                      className={`rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
                         m.role === 'user'
-                          ? 'bg-white text-zinc-950'
+                          ? 'max-w-[90%] bg-white text-zinc-950 whitespace-pre-wrap [overflow-wrap:anywhere]'
                           : m.role === 'proactive'
-                            ? 'border border-amber-400/40 bg-amber-950/35 text-amber-100'
-                            : 'border border-white/10 bg-white/[0.05] text-zinc-100'
+                            ? 'max-w-full border border-amber-400/40 bg-amber-950/35 text-amber-100'
+                            : 'max-w-full border border-white/10 bg-white/[0.05] text-zinc-100'
                       }`}
                     >
-                      <LinkifiedText text={m.content} />
+                      {m.head && m.head !== 'asisten' && <HeadBadge head={m.head} />}
+                      {m.role === 'user' ? m.content : <RichText text={m.content} />}
+
+                      {m.documents && m.documents.length > 0 && (
+                        <div className="mt-2.5 space-y-1.5">
+                          {m.documents.map((d) => (
+                            <button
+                              key={`${d.run}-${d.phase}-${d.version}`}
+                              type="button"
+                              onClick={() => openRun({ code: d.run, phase: d.phase })}
+                              className="flex w-full items-center gap-2 rounded-xl border border-amber-300/25 bg-amber-400/8 px-2.5 py-2 text-left text-[11px] text-amber-100 hover:bg-amber-400/15 cursor-pointer"
+                            >
+                              <FileText className="h-3.5 w-3.5 shrink-0" />
+                              <span className="min-w-0 flex-1 truncate">
+                                {d.label} v{d.version}
+                              </span>
+                              <span className="shrink-0 text-amber-200/70">{d.run}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
 
                       {/* Critical Pushback Structured Callout */}
                       {m.critique && m.critique.should_pushback && (
@@ -292,7 +323,7 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
                         <div className="mt-2 flex justify-end">
                           <button
                             type="button"
-                            onClick={() => onReplayMessage(m.content, m.emotion)}
+                            onClick={() => onReplayMessage(m)}
                             className="flex items-center gap-1 rounded-lg bg-white/8 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-white/18 hover:text-white transition cursor-pointer"
                             title="Putar suara jawaban ini"
                           >
@@ -305,12 +336,27 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
                   </div>
                 ))
               )}
+              {isThinking && (
+                <p className="flex items-center gap-1.5 text-[11px] text-zinc-400" role="status">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-zinc-300" /> Rin sedang berpikir…
+                </p>
+              )}
               <div ref={endRef} />
+            </div>
+
+            {/* On phones the drawer covers the dock, so the chat has its own text box. */}
+            <div className="flex items-end gap-1 rounded-3xl border border-white/12 bg-white/[0.04] p-1 lg:hidden">
+              <HeadSwitch workbench={workbench} onNeedsUnlock={() => setTab('work')} />
+              <ChatComposer onSend={onQuickPrompt} />
             </div>
           </div>
         )}
 
-        {tab === 'tickets' && (
+        {closed && <OwnerUnlock reason={`${closed} Masukkan kunci akses sekali di perangkat ini.`} onUnlocked={workbench.refresh} />}
+
+        {tab === 'work' && !closed && <WorkbenchPanel workbench={workbench} target={runTarget} onTarget={setRunTarget} onAsk={ask} />}
+
+        {tab === 'tickets' && !closed && (
           <TicketsPanel
             tickets={tickets}
             onRefresh={onRefreshAll}
@@ -318,7 +364,7 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
           />
         )}
 
-        {tab === 'reminders' && (
+        {tab === 'reminders' && !closed && (
           <RemindersPanel
             reminders={reminders}
             tickets={tickets}
@@ -332,8 +378,8 @@ export const CockpitDrawer: React.FC<CockpitDrawerProps> = ({
           />
         )}
 
-        {tab === 'brain' && (
-          <BrainPanel memories={memories} docs={docs} onRefresh={onRefreshAll} />
+        {tab === 'brain' && !closed && (
+          <BrainPanel memories={memories} docs={docs} onRefresh={onRefreshAll} onLocked={workbench.lock} />
         )}
 
         {tab === 'orchestrator' && (

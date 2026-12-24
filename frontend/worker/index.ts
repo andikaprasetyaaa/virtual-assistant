@@ -3,6 +3,7 @@
  * Natural Haerin-Tuned Indonesian Voice Engine, D1 Persistence, and SPA Asset Server.
  */
 import { assistantDeps, brainOrder, runAssistantTurn } from './assistant';
+import { optional } from './context';
 import { asPriority, safeJsonArray, ticketDto } from './domain';
 import { searchProviders } from './research';
 import { asRecurrence, formatRecurrenceLabel, normalizeDays } from './recurrence';
@@ -26,11 +27,13 @@ import {
   type TelegramUpdate,
   handleTelegramUpdate,
   sendTelegramAlarm,
+  sendDueBrief,
   verifyTelegramSecret,
 } from './telegram';
 import { handleLiveVoiceWebSocket } from './live';
 import { NoteGraph, knowledgeNoteInput, memoryNoteInput, mirrorNote, unmirrorNote } from './notes';
-import { REFLECTION_CRON, runReflection } from './reflection';
+import { HEADS } from './heads';
+import { REFLECTION_CRON, runReflection, summariseStretches } from './reflection';
 import {
   MEMORY_EMBED_MODEL,
   clearOwnerCookie,
@@ -41,14 +44,50 @@ import {
   searchMemory,
 } from './memory';
 import { Neo4jEdgeClient, ONTOLOGY_SCHEMA } from './neo4j';
+import { MAX_MESSAGE_CHARS, ownerChats, sessionFor, telegramReady } from './sessions';
+import { WORKBENCH_PATH, handleWorkbench } from './workbench';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Rin-Key',
 };
 
+/** Every third minute the cron also summarises long conversations. */
+const STRETCH_EVERY_MINUTES = 3;
+
+/**
+ * What answers without the owner key: status, talking and the voice. Everything else is Andika's: his
+ * tasks, alarms, memories, knowledge, the graph, his projects and ADLC runs. A new route is locked
+ * until it is listed here.
+ */
+const OPEN_ROUTES: ReadonlyArray<[method: string, path: RegExp]> = [
+  ['GET', /^\/api\/v1\/(health|skills|memory\/status|voice\/voices)$/],
+  ['GET', /^\/api\/v1\/chat\/[^/]+\/history$/],
+  ['POST', /^\/api\/v1\/(chat|access\/unlock|access\/lock|voice\/synthesize|voice\/transcribe)$/],
+];
+
+const isOpenRoute = (method: string, path: string): boolean => OPEN_ROUTES.some(([m, re]) => m === method && re.test(path));
+
 const BUILTIN_SKILLS = [
+  {
+    name: 'developer_head',
+    category: 'heads',
+    description: 'Kepala developer: bantu ngoding dengan konteks project Andika (dokumen, keputusan, peta kode di AuraDB).',
+    enabled: true,
+  },
+  {
+    name: 'adlc_head',
+    category: 'heads',
+    description: 'Kepala ADLC: brief, riset, spec, desain, build, review, test, rilis dan retro, dengan pemeriksa kedua dan gerbang G1–G5 yang cuma Andika bisa buka.',
+    enabled: true,
+  },
+  {
+    name: 'conversation_thread',
+    category: 'memory',
+    description: 'Ingat percakapan panjang: ringkasan bertahap, sambungan antar perangkat, dan pencarian lewat makna sampai pesan aslinya.',
+    enabled: true,
+  },
   {
     name: 'ticketing_critical_audit',
     category: 'planning',
@@ -65,6 +104,12 @@ const BUILTIN_SKILLS = [
     name: 'proactive_reminders',
     category: 'automation',
     description: 'Pengingat fokus & checkpoint deadline otomatis ke Web & Telegram.',
+    enabled: true,
+  },
+  {
+    name: 'morning_brief',
+    category: 'automation',
+    description: 'Kabar pagi di Telegram: tugas, alarm, gerbang ADLC yang menunggu, dan yang dipelajari kemarin (/brief 07:00).',
     enabled: true,
   },
   {
@@ -96,7 +141,7 @@ const BUILTIN_SKILLS = [
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...CORS_HEADERS },
   });
 }
 
@@ -178,6 +223,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     return json({ ok: true });
   }
 
+  const owner = await isOwnerRequest(request, env);
+  if (!owner && !isOpenRoute(method, path)) return json({ error: 'Owner key required' }, 401);
+
   const repo = new Repo(env.DB);
   const chatModel = env.CHAT_MODEL || 'gemini-3.1-flash-lite';
   const ttsModel = env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
@@ -188,10 +236,6 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
 
   // 1) Health
   if (path === '/api/v1/health' && method === 'GET') {
-    const chatIds = (env.TELEGRAM_CHAT_IDS || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
     const deps = assistantDeps(env, repo);
     const brains = brainOrder(deps);
     return json({
@@ -207,7 +251,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
         deepseek_model: deps.deepseek?.model ?? null,
         web_search_providers: searchProviders(deps.research),
         root_agent: 'rin_edge_orchestrator',
-        sub_agents: ['ticketing_agent', 'critical_advisor', 'breakdown_planner', 'memory_rag_agent', 'web_research_agent'],
+        sub_agents: Object.keys(HEADS),
         memory_service: 'Cloudflare D1 SQLite',
       },
       voice: {
@@ -219,7 +263,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       telegram: {
         configured: telegramConfigured,
         running: telegramConfigured,
-        allowed_chat_ids_count: chatIds.length,
+        allowed_chat_ids_count: ownerChats(env).length,
         webapp_url: url.origin,
         voice_replies: true,
       },
@@ -234,12 +278,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       message?: string;
       voice_enabled?: boolean;
       voice_override?: string | null;
+      head?: string | null;
     }>(request);
-    const sessionId = (body.session_id || 'default').slice(0, 80);
+    const requested = (body.session_id || 'default').slice(0, 80);
     const message = (body.message || '').trim();
     if (!message) return json({ error: 'message is required' }, 400);
-    const owner = await isOwnerRequest(request, env);
-    const deps = assistantDeps(env, repo, { owner });
+    if (message.length > MAX_MESSAGE_CHARS[owner ? 'owner' : 'guest']) return json({ error: 'message is too long' }, 413);
+    const sessionId = sessionFor(requested, owner);
+    const deps = assistantDeps(env, repo, { owner, later: (work) => ctx.waitUntil(work) });
     if (brainOrder(deps).length === 0) {
       return json({ error: 'No AI key configured: set the GOOGLE_API_KEY or DEEPSEEK_API_KEY secret' }, 503);
     }
@@ -247,7 +293,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     // Owner sessions are the ones nightly reflection learns from.
     if (owner) await repo.markOwnerSession(sessionId);
     await repo.addMessage(sessionId, 'user', message);
-    const turn = await runAssistantTurn(deps, sessionId, message);
+    const turn = await runAssistantTurn(deps, sessionId, message, { head: body.head });
     await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
 
     const audio = body.voice_enabled
@@ -255,7 +301,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       : null;
 
     return json({
-      session_id: sessionId,
+      session_id: requested,
       ...turn,
       cues: [{ emotion: turn.emotion, animation: turn.animation, position_ratio: 0, intensity: 1 }],
       audio_base64: audio?.audio_base64 ?? null,
@@ -266,7 +312,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
 
   const histMatch = /^\/api\/v1\/chat\/([^/]+)\/history$/.exec(path);
   if (histMatch && method === 'GET') {
-    const rows = await repo.history(decodeURIComponent(histMatch[1]), 60);
+    const rows = await repo.history(sessionFor(decodeURIComponent(histMatch[1]), owner), 60);
     return json(
       rows.map((r) => ({
         id: r.id,
@@ -532,10 +578,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     const body = await readJson<{ content?: string; category?: string; importance?: number }>(request);
     const content = (body.content || '').trim();
     if (!content) return json({ error: 'content is required' }, 400);
-    const row = await repo.addMemory(content.slice(0, 600), body.category || 'fact', Number(body.importance) || 3);
-    if (await isOwnerRequest(request, env)) {
-      await mirrorNote(NoteGraph.fromEnv(env), memoryNoteInput(row));
-    }
+    const row = await repo.addMemory(content.slice(0, 600), body.category || 'fact', Number(body.importance) || 3, 'web');
+    await mirrorNote(NoteGraph.fromEnv(env), memoryNoteInput(row));
     return json({ ...row, user_id: 'default', tags: safeJsonArray(row.tags) }, 201);
   }
 
@@ -546,14 +590,12 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       const patch = await readJson<{ content?: string; category?: string; importance?: number }>(request);
       const updated = await repo.updateMemory(memId, patch);
       if (!updated) return json({ error: 'Memory not found' }, 404);
-      if (await isOwnerRequest(request, env)) {
-        await mirrorNote(NoteGraph.fromEnv(env), memoryNoteInput(updated));
-      }
+      await mirrorNote(NoteGraph.fromEnv(env), memoryNoteInput(updated));
       return json({ ...updated, user_id: 'default', tags: safeJsonArray(updated.tags) });
     }
     if (method === 'DELETE') {
       const deleted = await repo.deleteMemory(memId);
-      // The archive copy goes with it, whoever deletes, so AuraDB never keeps a note D1 lost.
+      // The archive copy goes with it, so AuraDB never keeps a note D1 lost.
       if (deleted) await unmirrorNote(NoteGraph.fromEnv(env), 'memory', memId);
       return json({ deleted }, deleted ? 200 : 404);
     }
@@ -581,9 +623,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     const content = (body.content || '').trim();
     if (!title || !content) return json({ error: 'title and content are required' }, 400);
     const row = await repo.addKnowledge(title.slice(0, 160), content.slice(0, 40_000), body.tags || []);
-    const archived = (await isOwnerRequest(request, env))
-      ? await mirrorNote(NoteGraph.fromEnv(env), knowledgeNoteInput(row))
-      : null;
+    const archived = await mirrorNote(NoteGraph.fromEnv(env), knowledgeNoteInput(row));
     return json(
       {
         id: row.id,
@@ -613,6 +653,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     return json({ deleted }, deleted ? 200 : 404);
   }
 
+  // 6.3) Heads, projects and ADLC runs
+  if (WORKBENCH_PATH.test(path)) return handleWorkbench(request, env, url, repo, ctx);
+
   // 6.4) Owner access + semantic memory of past AI chats (AuraDB chunks, Workers AI bge-m3)
   if (path === '/api/v1/access/unlock' && method === 'POST') {
     const body = await readJson<{ key?: string }>(request);
@@ -639,32 +682,28 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   }
 
   if (path === '/api/v1/memory/status' && method === 'GET') {
-    const neo4j = Neo4jEdgeClient.fromEnv(env);
+    // Strangers only learn whether the archive is set up: the counts cost several graph queries.
+    const neo4j = owner ? Neo4jEdgeClient.fromEnv(env) : null;
     const stats = neo4j ? await neo4j.getStatus() : null;
-    const unlocked = await isOwnerRequest(request, env);
     return json({
       configured: memoryConfigured(env),
-      unlocked,
+      unlocked: owner,
       embed_model: MEMORY_EMBED_MODEL,
       connected: stats?.connected ?? false,
       chunk_count: stats?.chunk_count ?? 0,
       embedded_conversation_count: stats?.embedded_conversation_count ?? 0,
       sources: stats?.sources ?? {},
-      last_reflection: unlocked ? await repo.lastReflectionRun() : null,
+      last_reflection: owner ? await repo.lastReflectionRun() : null,
     });
   }
 
-  // Self-learning on demand: the same reflection the nightly cron runs, owner only.
+  // Self-learning on demand: the same reflection the nightly cron runs.
   if (path === '/api/v1/memory/reflect' && method === 'POST') {
-    if (!(await isOwnerRequest(request, env))) return json({ error: 'Owner key required' }, 403);
     const run = await runReflection(env, { trigger: 'manual', quietMinutes: 0 });
     return json(run);
   }
 
   if (path === '/api/v1/memory/search' && method === 'GET') {
-    if (!(await isOwnerRequest(request, env))) {
-      return json({ error: 'Memori chat pribadi terkunci: buka dengan kunci akses (RIN_ACCESS_KEY).' }, 401);
-    }
     const q = (url.searchParams.get('q') || '').trim().slice(0, 500);
     if (!q) return json({ error: 'q is required' }, 400);
     const limit = Math.max(1, Math.min(20, Number(url.searchParams.get('limit')) || 8));
@@ -856,7 +895,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   return json({ error: 'Not Found' }, 404);
 }
 
-function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx: ExecutionContext): Response {
+function handleCallWebSocket(request: Request, env: Env, requestedSession: string, ctx: ExecutionContext): Response {
   if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
     return new Response('Expected WebSocket upgrade', { status: 426 });
   }
@@ -867,6 +906,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
 
   const repo = new Repo(env.DB);
   const ownerCheck = isOwnerRequest(request, env).catch(() => false);
+  const target = ownerCheck.then((owner) => sessionFor(requestedSession, owner));
   const chatModel = env.CHAT_MODEL || 'gemini-3.1-flash-lite';
   const ttsModel = env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
   const assistantName = env.ASSISTANT_NAME || 'Rin';
@@ -882,27 +922,31 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
 
   send({
     type: 'ready',
-    session_id: sessionId,
+    session_id: requestedSession,
     assistant_name: assistantName,
     tts_provider: ttsModel,
   });
 
-  // Advance stale recurring routines, scan deadline alarms & deliver any due web alarms on connect
-  ctx.waitUntil(
-    (async () => {
-      await repo.advanceStaleRecurringReminders(timezone).catch(() => {});
-      await scanTaskDeadlineAlarms(repo).catch(() => {});
-      const due = await repo.claimDueReminders('web', 3, timezone).catch(() => []);
-      for (const r of due) send(reminderEvent(r));
-    })(),
-  );
+  // Advance stale recurring routines, scan deadline alarms & deliver any due web alarms. They are
+  // his: a guest's socket neither shows nor claims them, and the cron makes them every minute anyway.
+  const sendDue = async () => {
+    if (!(await ownerCheck)) return;
+    await repo.advanceStaleRecurringReminders(timezone).catch(() => {});
+    await scanTaskDeadlineAlarms(repo).catch(() => {});
+    for (const r of await repo.claimDueReminders('web', 3, timezone).catch(() => [])) send(reminderEvent(r));
+  };
+  ctx.waitUntil(sendDue());
 
   let activeGeneration = 0;
 
-  const processUserTurn = async (userText: string, _voiceEnabled: boolean, _voiceOverride?: string | null) => {
+  const processUserTurn = async (userText: string, head: unknown) => {
     const gen = ++activeGeneration;
     const owner = await ownerCheck;
-    const deps = assistantDeps(env, repo, { owner });
+    if (userText.length > MAX_MESSAGE_CHARS[owner ? 'owner' : 'guest']) {
+      send({ type: 'error', message: 'Pesannya kepanjangan. Potong jadi beberapa bagian ya.' });
+      return;
+    }
+    const deps = assistantDeps(env, repo, { owner, later: (work) => ctx.waitUntil(work) });
     if (brainOrder(deps).length === 0) {
       send({ type: 'error', message: 'Belum ada API key AI (GOOGLE_API_KEY / DEEPSEEK_API_KEY) di Cloudflare Worker.' });
       return;
@@ -910,10 +954,11 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
 
     send({ type: 'assistant_thinking', emotion: 'thinking', animation: 'tilt' });
     try {
+      const sessionId = await target;
       if (owner) await repo.markOwnerSession(sessionId);
       await repo.addMessage(sessionId, 'user', userText);
 
-      const turn = await runAssistantTurn(deps, sessionId, userText);
+      const turn = await runAssistantTurn(deps, sessionId, userText, { head: typeof head === 'string' ? head : null });
       if (gen !== activeGeneration) return; // Interrupted by barge-in
 
       await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
@@ -922,7 +967,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
       // client streams Haerin WAV directly via POST /api/v1/voice/synthesize!
       send({
         type: 'assistant_reply',
-        session_id: sessionId,
+        session_id: requestedSession,
         ...turn,
         cues: [{ emotion: turn.emotion, animation: turn.animation, position_ratio: 0, intensity: 1 }],
         audio_base64: null,
@@ -949,10 +994,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
         const type = msg.type;
         if (type === 'ping') {
           send({ type: 'pong' });
-          await repo.advanceStaleRecurringReminders(timezone).catch(() => {});
-          await scanTaskDeadlineAlarms(repo).catch(() => {});
-          const due = await repo.claimDueReminders('web', 3, timezone).catch(() => []);
-          for (const r of due) send(reminderEvent(r));
+          await sendDue();
           return;
         }
         if (type === 'interrupt') {
@@ -963,9 +1005,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
         if (type === 'user_text') {
           const text = String(msg.text || '').trim();
           if (!text) return;
-          const voiceEnabled = msg.voice_enabled !== false;
-          const voiceOverride = typeof msg.voice_override === 'string' ? msg.voice_override : null;
-          await processUserTurn(text, voiceEnabled, voiceOverride);
+          await processUserTurn(text, msg.head);
           return;
         }
         if (type === 'user_pcm_audio' || type === 'user_audio') {
@@ -996,9 +1036,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
               return;
             }
             send({ type: 'user_transcript', text: transcript });
-            const voiceEnabled = msg.voice_enabled !== false;
-            const voiceOverride = typeof msg.voice_override === 'string' ? msg.voice_override : null;
-            await processUserTurn(transcript, voiceEnabled, voiceOverride);
+            await processUserTurn(transcript, msg.head);
           } catch (err) {
             console.error(JSON.stringify({ message: 'ws_stt_error', error: String(err) }));
             send({ type: 'error', message: 'Gagal mengenali suara. Coba ucapkan lagi ya.' });
@@ -1015,12 +1053,7 @@ function handleCallWebSocket(request: Request, env: Env, sessionId: string, ctx:
 }
 
 async function dispatchTelegramReminders(env: Env): Promise<void> {
-  const token = env.TELEGRAM_BOT_TOKEN?.trim();
-  const chatIds = (env.TELEGRAM_CHAT_IDS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (!token || chatIds.length === 0) return;
+  if (!telegramReady(env)) return;
 
   const origin = env.WEBAPP_ORIGIN || 'https://rin-virtual-assistant.roronoaandikaprasetya.workers.dev';
   const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Makassar';
@@ -1073,6 +1106,9 @@ export default {
       ctx.waitUntil(runReflection(env, { trigger: 'cron' }).then(() => undefined));
       return;
     }
+    const now = new Date(controller.scheduledTime);
+    if (now.getUTCMinutes() % STRETCH_EVERY_MINUTES === 0) ctx.waitUntil(summariseStretches(env));
+    ctx.waitUntil(optional(sendDueBrief(env, now), false, 'morning brief'));
     ctx.waitUntil(
       (async () => {
         const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Makassar';

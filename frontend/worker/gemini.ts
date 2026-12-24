@@ -189,7 +189,7 @@ export class GeminiClient {
     model: string,
     system: string,
     contents: GeminiContent[],
-    opts: { maxOutputTokens?: number; budgetMs?: number } = {},
+    opts: { maxOutputTokens?: number; budgetMs?: number; timeoutMs?: number } = {},
   ): Promise<{ data: T; model: string }> {
     const { parts, model: used } = await this.generateWithCascade(
       uniqueModels(model, CHAT_MODEL_FALLBACKS),
@@ -202,7 +202,7 @@ export class GeminiClient {
           responseMimeType: 'application/json',
         },
       },
-      9_000,
+      opts.timeoutMs ?? 9_000,
       opts.budgetMs,
     );
     return { data: parseModelJson<T>(textOf(parts)), model: used };

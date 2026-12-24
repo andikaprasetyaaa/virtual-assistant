@@ -5,7 +5,9 @@
   "compatibility_date": "2026-12-14",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
-  "preview_urls": true,
+  // Off on purpose: with version URLs on, every old version keeps a public address on the production
+  // database, also the ones from before Andika's data sat behind the owner key.
+  "preview_urls": false,
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -28,6 +30,10 @@
     "ASSISTANT_NAME": "Rin",
     "ASSISTANT_TIMEZONE": "Asia/Makassar",
     "CHAT_MODEL": "gemini-3.1-flash-lite",
+    // Developer and ADLC heads: slower (8-14 s) but names real files and writes complete documents.
+    // Leave it out to use CHAT_MODEL there too. A free Google key gets 20 requests a day on this
+    // model; after that Rin falls back to CHAT_MODEL by herself (Dec 2026).
+    "DEEP_MODEL": "gemini-3-flash-preview",
     "TTS_MODEL": "gemini-3.8-flash-tts",
     "TTS_DEFAULT_VOICE": "Leda",
     "WEBAPP_ORIGIN": "https://rin-virtual-assistant.roronoaandikaprasetya.workers.dev",
@@ -45,10 +51,11 @@
   // Optional secrets: DEEPSEEK_API_KEY (fallback brain + self-learning brain; for the endpoint in
   // DEEPSEEK_BASE_URL),
   // TAVILY_API_KEY (extra web search provider, 1,000 free credits/month),
-  // RIN_ACCESS_KEY (owner key that unlocks Rin's private chat memory from AuraDB; without it the
-  // memory stays locked), NEO4J_URI / NEO4J_USERNAME / NEO4J_PASSWORD / NEO4J_DATABASE.
+  // NEO4J_URI / NEO4J_USERNAME / NEO4J_PASSWORD / NEO4J_DATABASE (archive of past chats and projects).
+  // RIN_ACCESS_KEY is the owner key that everything of Andika's sits behind. It has to be in this
+  // list: `wrangler dev` drops names from .dev.vars that are not, and without the key nothing opens.
   "secrets": {
-    "required": ["GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS", "TELEGRAM_WEBHOOK_SECRET"]
+    "required": ["GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS", "TELEGRAM_WEBHOOK_SECRET", "RIN_ACCESS_KEY"]
   },
   "triggers": {
     // "* * * * *": 1-minute proactive task deadline & Auto-Call alarm sweep (Web + Telegram).

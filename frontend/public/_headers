@@ -2,6 +2,8 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: microphone=(self)
+  # The page talks to its own Worker only. An own backend (VITE_API_BASE_URL) needs its https: and wss: address here.
+  Content-Security-Policy: connect-src 'self' wss://rin-virtual-assistant.roronoaandikaprasetya.workers.dev blob: data:
 
 /index.html
   Cache-Control: no-cache, no-store, must-revalidate

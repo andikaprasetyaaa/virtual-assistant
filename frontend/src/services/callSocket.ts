@@ -5,8 +5,9 @@ import type {
   AvatarEmotion,
   CriticalAssessment,
 } from '../types/assistant';
+import type { TurnFrame } from '../types/workbench';
 
-export interface AssistantReplyEvent {
+export interface AssistantReplyEvent extends TurnFrame {
   type: 'assistant_reply';
   session_id: string;
   display_text: string;
@@ -107,8 +108,14 @@ export class CallSocketClient {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.ws?.close();
-    this.ws = null;
+    if (this.ws) {
+      // Its last events must not reach a page that has moved on to another connection.
+      this.ws.onmessage = null;
+      this.ws.onclose = null;
+      this.ws.close();
+      this.ws = null;
+    }
+    this.onConnectionChange(false);
   }
 
   get isOpen(): boolean {

@@ -1,3 +1,5 @@
+import type { HeadId, TurnDocument } from './workbench';
+
 export type AvatarEmotion =
   | 'neutral'
   | 'happy'
@@ -188,6 +190,10 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'proactive';
   content: string;
+  /** What Rin says aloud; shorter than `content` when that holds code or a document. */
+  spoken?: string;
+  head?: HeadId;
+  documents?: TurnDocument[];
   emotion?: AvatarEmotion;
   animation?: AvatarAnimation;
   critique?: CriticalAssessment | null;

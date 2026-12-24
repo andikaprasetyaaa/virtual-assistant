@@ -12,7 +12,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { apiClient } from '../services/apiClient';
+import { apiClient, isLocked } from '../services/apiClient';
+import { OwnerUnlock } from './OwnerUnlock';
 import type {
   GraphEdge,
   GraphEntityDetail,
@@ -54,6 +55,13 @@ const SOURCE_FILTERS = [
   { id: 'rin', label: 'RIN' },
 ] as const;
 
+/** What the page draws: entities from his chats, or his projects with their technologies and documents. */
+const SHOWN = [
+  { id: 'chats', label: 'Chat' },
+  { id: 'projects', label: 'Project' },
+] as const;
+type Shown = (typeof SHOWN)[number]['id'];
+
 export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onBackToStudio }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -63,8 +71,13 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onBackTo
   const [stats, setStats] = useState<GraphStatsResponse | null>(null);
   const [ontology, setOntology] = useState<GraphOntologySchema | null>(null);
 
+  const [shown, setShown] = useState<Shown>(() =>
+    new URLSearchParams(window.location.search).get('show') === 'projects' ? 'projects' : 'chats',
+  );
+  const [locked, setLocked] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const loadSeq = useRef(0);
   const [sourceFilter, setSourceFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -106,15 +119,23 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onBackTo
   }, [ontology]);
 
   const loadGraph = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError('');
     try {
-      const res = await apiClient.getGraphSubgraph({
-        sourceAi: sourceFilter === 'all' ? null : sourceFilter,
-        entityType: typeFilter,
-        limit: 160,
-      });
-      setNodes(res.nodes);
+      const res =
+        shown === 'projects'
+          ? await apiClient.getProjectGraph()
+          : await apiClient.getGraphSubgraph({
+              sourceAi: sourceFilter === 'all' ? null : sourceFilter,
+              entityType: typeFilter,
+              limit: 160,
+            });
+      if (seq !== loadSeq.current) return; // Another view or filter was picked meanwhile.
+      setLocked(false);
+      // The project graph comes whole; a type then shows what the projects have of it.
+      const all = shown === 'chats' || !typeFilter;
+      setNodes(all ? res.nodes : res.nodes.filter((n) => n.entity_type === typeFilter || n.entity_type === 'Project'));
       setEdges(res.edges);
       setStats(res.stats);
       setOntology(res.ontology);
@@ -122,11 +143,30 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onBackTo
         setError(res.stats.error || 'Neo4j AuraDB is not connected.');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load Knowledge Graph');
+      if (seq !== loadSeq.current) return;
+      if (isLocked(err)) {
+        // Nothing of the graph stays behind the card.
+        setLocked(true);
+        setNodes([]);
+        setEdges([]);
+        setStats(null);
+        setOntology(null);
+        setSelectedId(null);
+        setHoveredId(null);
+        setEntityDetail(null);
+      } else setError(err instanceof Error ? err.message : 'Failed to load Knowledge Graph');
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
-  }, [sourceFilter, typeFilter]);
+  }, [shown, sourceFilter, typeFilter]);
+
+  const show = (next: Shown) => {
+    setShown(next);
+    setTypeFilter(null);
+    setSelectedId(null);
+    setHoveredId(null);
+    window.history.replaceState({}, '', next === 'projects' ? '/graph?show=projects' : '/graph');
+  };
 
   useEffect(() => {
     void loadGraph();
@@ -136,6 +176,19 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onBackTo
   useEffect(() => {
     if (!selectedId) {
       setEntityDetail(null);
+      return;
+    }
+    if (shown === 'projects') {
+      // Everything about a project node came with the graph itself.
+      const name = (id: string) => nodes.find((n) => n.id === id)?.label ?? id;
+      const own = edges.filter((e) => e.source === selectedId || e.target === selectedId);
+      setEntityDetail({
+        found: true,
+        entity: null,
+        conversations: [],
+        neighbors: [],
+        edges: own.map((e) => ({ ...e, source_name: name(e.source), target_name: name(e.target) })),
+      });
       return;
     }
     let cancelled = false;
@@ -154,7 +207,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onBackTo
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [edges, nodes, selectedId, shown]);
 
   const fitView = useCallback(() => {
     const el = containerRef.current;
@@ -547,11 +600,28 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onBackTo
               />
               <Database className="h-3.5 w-3.5 text-white/75" />
               <span className="font-semibold text-white">AuraDB Graph</span>
-              {stats && (
+              {stats && !locked && (
                 <span className="hidden md:inline text-zinc-400">
-                  {stats.entity_count} entities · {stats.relation_count} relations · {stats.conversation_count} sources
+                  {stats.entity_count} entities · {stats.relation_count} relations · {stats.conversation_count}{' '}
+                  {shown === 'projects' ? 'projects' : 'sources'}
                 </span>
               )}
+            </div>
+
+            <div className="flex h-9 items-center gap-0.5 rounded-full border border-white/12 bg-black/60 p-1 backdrop-blur-2xl" role="group" aria-label="Isi graph">
+              {SHOWN.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => show(s.id)}
+                  aria-pressed={shown === s.id}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                    shown === s.id ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -578,7 +648,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onBackTo
             </div>
 
             {/* AI Provenance Filter */}
-            <div className="hidden lg:flex h-9 items-center gap-0.5 rounded-full border border-white/12 bg-black/60 p-1 backdrop-blur-2xl">
+            <div className={`hidden h-9 items-center gap-0.5 rounded-full border border-white/12 bg-black/60 p-1 backdrop-blur-2xl ${shown === 'chats' ? 'lg:flex' : ''}`}>
               {SOURCE_FILTERS.map((sf) => (
                 <button
                   key={sf.id}
@@ -619,8 +689,16 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onBackTo
           </div>
         </header>
 
+        {locked && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-zinc-950/92 shadow-2xl backdrop-blur-xl">
+              <OwnerUnlock reason="Graph pengetahuan ini cuma untuk Andika. Masukkan kunci akses sekali di perangkat ini." onUnlocked={loadGraph} />
+            </div>
+          </div>
+        )}
+
         {/* Empty / Loading / Error Banner */}
-        {(loading || error || (!loading && nodes.length === 0)) && (
+        {!locked && (loading || error || nodes.length === 0) && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
             <div className="pointer-events-auto max-w-md rounded-2xl border border-white/14 bg-zinc-950/88 p-5 text-center shadow-2xl backdrop-blur-xl">
               <Network className="mx-auto mb-2 h-6 w-6 text-white/75" />
@@ -634,8 +712,16 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onBackTo
               {error && <p className="mt-1.5 text-xs text-rose-300">{error}</p>}
               {!loading && !error && nodes.length === 0 && (
                 <p className="mt-1.5 text-xs text-zinc-400">
-                  Coba reset filter AI / tipe entity di bawah atau import data di folder{' '}
-                  <code className="text-zinc-200">data/knowledge/</code>.
+                  {shown === 'projects' ? (
+                    <>
+                      Jalankan <code className="text-zinc-200">embed_projects</code> di Mac untuk memasukkan project.
+                    </>
+                  ) : (
+                    <>
+                      Coba reset filter AI / tipe entity di bawah atau import data di folder{' '}
+                      <code className="text-zinc-200">data/knowledge/</code>.
+                    </>
+                  )}
                 </p>
               )}
             </div>

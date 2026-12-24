@@ -29,7 +29,7 @@ make deploy-cloudflare
    - **Frontend**: Node.js 24, `npm ci`, `npm run typecheck`, and `npm run build`.
 2. **[`.github/workflows/deploy-cloudflare.yml`](../.github/workflows/deploy-cloudflare.yml)** — Runs automatically after CI passes:
    - Production deploy (`wrangler deploy`) on push to `main`.
-   - Preview URL upload (`wrangler versions upload --preview-alias pr-<number>`) on Pull Requests *(Note: Preview URLs are public unless Cloudflare Access is configured)*.
+   - Version upload (`wrangler versions upload --preview-alias pr-<number>`) on Pull Requests. It gets no address: `preview_urls` is off, because such an address is public and uses the production database. Turn it on only behind Cloudflare Access.
 
 ### GitHub Repository Secrets & Variables
 In `Settings -> Secrets and variables -> Actions`:
@@ -41,7 +41,7 @@ In `Settings -> Secrets and variables -> Actions`:
 | Variable *(optional)* | `VITE_API_BASE_URL` | Your Cloudflare Tunnel or hosted FastAPI HTTPS URL (e.g. `https://rin-api.yourdomain.com`) |
 | Variable *(optional)* | `VITE_WS_BASE_URL` | Optional; auto-derived as `wss://...` from `VITE_API_BASE_URL` when omitted |
 
-> **Instant runtime backend switching**: Open `https://rin-virtual-assistant.roronoaandikaprasetya.workers.dev/?api=https://<your-tunnel>.trycloudflare.com` (or `?api=reset` to clear) without rebuilding.
+> **Another backend** needs a build with `VITE_API_BASE_URL`, and its `https:` and `wss:` address in `connect-src` in `frontend/public/_headers`. `?api=https://…` in the address works only with `npm run dev`: on the live site such a link could send your access key to somebody else's server.
 
 ---
 
@@ -70,12 +70,14 @@ The Worker chat brain answers in JSON and can run up to two research rounds per 
 
 | Secret | Required? | What it enables |
 | --- | --- | --- |
+| `RIN_ACCESS_KEY` | Yes | The owner key. Tasks, memories, chat history, projects and settings open only with it ([RIN_HEADS.md](RIN_HEADS.md#the-lock)); a deploy without it is refused |
 | `GOOGLE_API_KEY` | Yes (voice, STT, TTS, Live) | Primary chat brain (`CHAT_MODEL`), Gemini `url_context` page reading, and Google Search grounding when the key's project has grounding quota (Gemini 3+ grounding is not included in the free tier; with billing on, 5,000 searches/month are free, then $14 per 1,000) |
 | `DEEPSEEK_API_KEY` | Recommended | Fallback brain when Gemini fails, and the brain for nightly self-learning (`REFLECTION_PROVIDER`). With the official API (`DEEPSEEK_BASE_URL` unset or `https://api.deepseek.com`) also server-side DeepSeek web search and the DeepSeek Fetch API |
 | `TAVILY_API_KEY` | Optional | Extra web search provider (free plan: 1,000 credits/month, no card) |
 
 ```bash
 cd frontend
+npx wrangler secret put RIN_ACCESS_KEY     # a long random key: openssl rand -base64 32
 npx wrangler secret put DEEPSEEK_API_KEY   # key for the endpoint in DEEPSEEK_BASE_URL (prepaid balance)
 npx wrangler secret put TAVILY_API_KEY     # optional, from app.tavily.com
 ```

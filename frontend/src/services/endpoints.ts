@@ -7,36 +7,29 @@ function stripTrailingSlash(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
 }
 
-export function getApiBaseUrl(): string {
-  // 1) Optional runtime override via ?api=https://api.example.com (or ?api=reset to clear)
-  if (typeof window !== 'undefined') {
-    const qp = new URLSearchParams(window.location.search).get('api');
-    if (qp) {
-      if (qp.toLowerCase() === 'reset') {
-        try {
-          window.localStorage.removeItem('rin_api_base_url');
-        } catch {
-          // Ignore storage errors
-        }
-      } else {
-        const cleaned = stripTrailingSlash(qp);
-        try {
-          window.localStorage.setItem('rin_api_base_url', cleaned);
-        } catch {
-          // Ignore storage errors in private contexts
-        }
-        return cleaned;
-      }
-    }
-    try {
-      const stored = window.localStorage.getItem('rin_api_base_url');
-      if (stored) return stripTrailingSlash(stored);
-    } catch {
-      // Ignore storage errors
-    }
-  }
+const OVERRIDE_KEY = 'rin_api_base_url';
 
-  // 2) Build-time Cloudflare Pages / Vite environment variable
+/**
+ * Another backend for this browser: ?api=https://api.example.com, or ?api=reset. Only while developing.
+ * Everywhere else a link could then send his key and his data to a server of its choice, so a value
+ * that is still stored from before goes away.
+ */
+function overrideForDevelopment(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const wanted = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('api') : 'reset';
+    if (wanted?.toLowerCase() === 'reset') window.localStorage.removeItem(OVERRIDE_KEY);
+    else if (wanted) window.localStorage.setItem(OVERRIDE_KEY, stripTrailingSlash(wanted));
+    return stripTrailingSlash(window.localStorage.getItem(OVERRIDE_KEY) ?? '');
+  } catch {
+    return ''; // No storage in this browser
+  }
+}
+
+export function getApiBaseUrl(): string {
+  const override = overrideForDevelopment();
+  if (override) return override;
+  // Set at build time
   const envBase = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
   return envBase ? stripTrailingSlash(envBase) : '';
 }

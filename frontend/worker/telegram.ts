@@ -1,10 +1,14 @@
 /**
  * 24/7 Cloudflare Worker Telegram BotFather Webhook Handler.
  * Supports text chat, voice notes (STT -> Rin AI -> Haerin WAV voice reply),
- * slash commands (/start, /call, /tasks, /triage, /reminders, /memory),
+ * slash commands (/start, /call, /tasks, /triage, /brief, /reminders, /memory; /asisten, /dev, /adlc,
+ * /auto and /project pick the head and project, see focus.ts),
  * shared D1 state with the Web Live2D App, and inline Telegram Mini App button.
  */
-import { assistantDeps, brainOrder, runAssistantTurn } from './assistant';
+import { Adlc, PHASES, asGate, phaseOf } from './adlc';
+import { type AssistantTurn, assistantDeps, brainOrder, runAssistantTurn } from './assistant';
+import { briefStatus, briefText, claimBrief, parseBriefTime, setBrief } from './brief';
+import { optional } from './context';
 import { isActive, urgencyScore } from './domain';
 import { GeminiClient, bytesToBase64, haerinVoiceStyle, resolveVoice } from './gemini';
 import {
@@ -15,7 +19,9 @@ import {
   normalizeDays,
   parseClockHHMM,
 } from './recurrence';
+import { NoteGraph } from './notes';
 import { type ReminderRow, Repo } from './repo';
+import { ownerChats, telegramReady } from './sessions';
 import { dailyTriage } from './usecases';
 
 interface TelegramUser {
@@ -68,9 +74,10 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+/** A chat id decides who is Andika, so an update only counts with the secret Telegram got from us. */
 export function verifyTelegramSecret(request: Request, env: Env): boolean {
   const expected = env.TELEGRAM_WEBHOOK_SECRET?.trim();
-  if (!expected) return true;
+  if (!expected) return false;
   const got = request.headers.get('X-Telegram-Bot-Api-Secret-Token') ?? '';
   return timingSafeEqual(got, expected);
 }
@@ -79,12 +86,50 @@ async function tgApi(token: string, method: string, payload: Record<string, unkn
   const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    // No previews: Telegram would open every link in a reply at once, also one that carries data.
+    body: JSON.stringify(method === 'sendMessage' ? { link_preview_options: { is_disabled: true }, ...payload } : payload),
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     console.error(JSON.stringify({ message: 'telegram_api_error', method, status: res.status, body: body.slice(0, 240) }));
   }
+}
+
+/** Telegram refuses messages over 4,096 characters. */
+const MESSAGE_CHARS = 3_900;
+
+/** Splits a long reply on paragraph, line or word breaks. */
+export function splitMessage(text: string, max = MESSAGE_CHARS): string[] {
+  const parts: string[] = [];
+  let rest = text.trim();
+  while (rest.length > max) {
+    const head = rest.slice(0, max);
+    const cut = [head.lastIndexOf('\n\n'), head.lastIndexOf('\n'), head.lastIndexOf(' ')].find((i) => i > max / 2) ?? max;
+    parts.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+
+async function tgSendDocument(token: string, chatId: number, filename: string, content: string, caption: string): Promise<void> {
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  form.append('caption', caption.slice(0, 950));
+  form.append('document', new Blob([content], { type: 'text/markdown' }), filename);
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, { method: 'POST', body: form });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    console.error(JSON.stringify({ message: 'telegram_send_document_error', status: res.status, body: body.slice(0, 240) }));
+  }
+}
+
+/** One tap opens the gate that waits, instead of typing "setuju G1". */
+function gateReplyMarkup(turn: AssistantTurn) {
+  const gate = turn.head === 'adlc' ? turn.adlc?.waiting_gate : null;
+  if (!gate || !turn.adlc) return undefined;
+  const label = gate === 'G5' ? `🚀 Setujui rilis ke produksi (${gate})` : `✅ Setujui ${gate}`;
+  return { inline_keyboard: [[{ text: label, callback_data: `adlc_ok:${turn.adlc.code}:${gate}:${turn.adlc.waiting_version ?? 0}` }]] };
 }
 
 async function tgSendAudioWav(
@@ -145,6 +190,14 @@ function webAppReplyMarkup(origin: string) {
 }
 
 /**
+ * Before a message that is not part of the conversation (an alarm, a list): an "oke" to it must not
+ * open the ADLC gate Rin asked about before it.
+ */
+async function stopWaitingForYes(repo: Repo, chatId: number | string): Promise<void> {
+  await optional(repo.forgetAskedGate(`tg-${chatId}`), undefined, 'session_state');
+}
+
+/**
  * Dispatches an interactive Task / Auto-Call Alarm to Telegram with:
  * 1) One-tap "Angkat Call Rin" Mini App button (?autocall=1&alarm_id=...)
  * 2) Live Snooze 10m & Selesai callback buttons
@@ -156,10 +209,7 @@ export async function sendTelegramAlarm(
   r: ReminderRow,
 ): Promise<number> {
   const token = env.TELEGRAM_BOT_TOKEN?.trim();
-  const chatIds = (env.TELEGRAM_CHAT_IDS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const chatIds = ownerChats(env);
   if (!token || chatIds.length === 0) return 0;
 
   const callUrl = `${origin.replace(/\/$/, '')}/?autocall=1&alarm_id=${encodeURIComponent(r.id)}`;
@@ -214,8 +264,10 @@ export async function sendTelegramAlarm(
   }
 
   let delivered = 0;
+  const repo = new Repo(env.DB);
   for (const chatId of chatIds) {
     try {
+      await stopWaitingForYes(repo, chatId);
       await tgApi(token, 'sendMessage', {
         chat_id: chatId,
         text,
@@ -232,25 +284,48 @@ export async function sendTelegramAlarm(
   return delivered;
 }
 
+/** Sends the morning brief when its time has come (brief.ts). Called every minute. */
+export async function sendDueBrief(env: Env, now: Date): Promise<boolean> {
+  if (!telegramReady(env)) return false;
+  const repo = new Repo(env.DB);
+  const timezone = env.ASSISTANT_TIMEZONE || 'Asia/Makassar';
+  if (!(await claimBrief(repo, timezone, now))) return false;
+  const text = `${await briefText(repo, timezone, now)}\n\n${await briefStatus(repo)}`;
+  for (const chatId of ownerChats(env)) await sendBrief(env, repo, chatId, text);
+  return true;
+}
+
+async function sendBrief(env: Env, repo: Repo, chatId: number | string, text: string): Promise<void> {
+  await stopWaitingForYes(repo, chatId);
+  // Kept in the conversation too, so that "yang pertama sudah beres" has something to follow.
+  await repo.addMessage(`tg-${chatId}`, 'assistant', text, 'warm', 'wave');
+  for (const part of splitMessage(text)) await tgApi(env.TELEGRAM_BOT_TOKEN!.trim(), 'sendMessage', { chat_id: chatId, text: part });
+}
+
+/**
+ * The webhook answers at once and works on in waitUntil, which Cloudflare ends after 30 s: the reply
+ * has to be written by then.
+ */
+const TURN_BUDGET_MS = 25_000;
+
 export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, origin: string): Promise<void> {
+  const startedAt = Date.now();
   const token = env.TELEGRAM_BOT_TOKEN?.trim();
   if (!token) return;
 
-  const allowed = (env.TELEGRAM_CHAT_IDS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const allowed = ownerChats(env);
 
   // 0) Inline Alarm Button Callbacks (Snooze 10m / Selesai)
   if (update.callback_query) {
     const cq = update.callback_query;
     const chatId = cq.message?.chat.id ?? cq.from?.id;
-    if (!chatId || (allowed.length > 0 && !allowed.includes(String(chatId)))) {
+    if (!chatId || !allowed.includes(String(chatId))) {
       await tgApi(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'Akses ditolak.' });
       return;
     }
     const data = cq.data || '';
     const repo = new Repo(env.DB);
+    await stopWaitingForYes(repo, chatId);
 
     if (data.startsWith('alarm_snooze:')) {
       const [, remId, minsRaw] = data.split(':');
@@ -321,6 +396,34 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
       return;
     }
 
+    if (data.startsWith('adlc_ok:')) {
+      const [, code, gateId, shownVersion] = data.split(':');
+      const gate = asGate(gateId);
+      const adlc = new Adlc(repo, NoteGraph.fromEnv(env));
+      const view = code ? await adlc.view(code) : null;
+      const outcome = gate && view ? await adlc.approve(view, gate, `(tombol Telegram) Setujui ${gate}`, `tg-${chatId}`, Number(shownVersion ?? NaN)) : null;
+      await tgApi(token, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: outcome?.ok ? `${gate} disetujui.` : (outcome?.message ?? 'Run ini tidak ada.').slice(0, 190),
+      });
+      if (cq.message) {
+        await tgApi(token, 'editMessageReplyMarkup', {
+          chat_id: chatId,
+          message_id: cq.message.message_id,
+          reply_markup: { inline_keyboard: [] },
+        });
+      }
+      if (outcome?.ok) {
+        const { run } = outcome.view;
+        const next = run.status === 'done' ? 'Run ini selesai.' : `Sekarang fase ${PHASES[phaseOf(run).id].label}. Balas "lanjut", nanti aku kerjakan.`;
+        const text = `✅ ${gate} ${run.code} disetujui. ${next}`;
+        // Kept in the conversation too, so "lanjut" has something to follow.
+        await repo.addMessage(`tg-${chatId}`, 'assistant', text, 'warm', 'nod');
+        await tgApi(token, 'sendMessage', { chat_id: chatId, text });
+      }
+      return;
+    }
+
     await tgApi(token, 'answerCallbackQuery', { callback_query_id: cq.id });
     return;
   }
@@ -329,10 +432,10 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
   if (!msg) return;
 
   const chatId = msg.chat.id;
-  if (allowed.length > 0 && !allowed.includes(String(chatId))) {
+  if (!allowed.includes(String(chatId))) {
     await tgApi(token, 'sendMessage', {
       chat_id: chatId,
-      text: `Akses ditolak. Chat ID kamu (${chatId}) belum terdaftar di TELEGRAM_ALLOWED_CHAT_IDS.`,
+      text: `Akses ditolak. Chat ID kamu (${chatId}) belum terdaftar di TELEGRAM_CHAT_IDS.`,
     });
     return;
   }
@@ -350,6 +453,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
   const rawText = (msg.text || msg.caption || '').trim();
   const cmd = rawText.startsWith('/') ? rawText.split(/[\s@]/)[0].toLowerCase() : '';
 
+  if (cmd) await stopWaitingForYes(repo, chatId);
+
   // 1) Slash Commands
   if (cmd === '/start' || cmd === '/call' || cmd === '/help') {
     const firstName = msg.from?.first_name || 'kamu';
@@ -360,8 +465,13 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
         `Kamu bisa:\n` +
         `• Langsung chat atau kirim voice note untuk ngobrol, catat tugas, atau uji deadline\n` +
         `• Minta cari info terbaru (mis. "cari kurs dolar hari ini") atau kirim link untuk diringkas\n` +
+        `• /dev — mode developer: bantu ngoding dengan konteks project-projectmu\n` +
+        `• /adlc — mode ADLC: dari ide sampai rilis, gerbangnya kamu yang buka\n` +
+        `• /asisten — mode asisten; /auto — aku pilih sendiri mode yang pas\n` +
+        `• /project <nama> — fokus ke satu project\n` +
         `• /tasks — lihat daftar ticket & progress\n` +
         `• /triage — cek prioritas utama hari ini\n` +
+        `• /brief — kabar hari ini; /brief 07:00 supaya datang tiap pagi, /brief off untuk berhenti\n` +
         `• /reminders — lihat pengingat & alarm aktif\n` +
         `• /alarm <menit> <pesan> — pasang alarm Auto-Call cepat (mis. /alarm 5 Cek deploy)\n` +
         `• /memory — lihat preferensi tersimpan\n` +
@@ -507,6 +617,18 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
     return;
   }
 
+  if (cmd === '/brief') {
+    const wish = rawText.replace(/^\S+\s*/, '');
+    if (!wish) {
+      await sendBrief(env, repo, chatId, `${await briefText(repo, timezone)}\n\n${await briefStatus(repo)}`);
+      return;
+    }
+    const time = parseBriefTime(wish);
+    const text = time ? await setBrief(repo, time, timezone) : 'Formatnya: /brief 07:00 atau /brief off.';
+    await tgApi(token, 'sendMessage', { chat_id: chatId, text });
+    return;
+  }
+
   if (cmd === '/reminders') {
     const rems = (await repo.listReminders()).filter(
       (r) => (r.status === 'pending' || r.status === 'snoozed') && r.active === 1,
@@ -551,9 +673,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
     return;
   }
 
-  // Past-chat memory is private: only for chats explicitly listed in TELEGRAM_CHAT_IDS.
-  const owner = allowed.includes(String(chatId));
-  const deps = assistantDeps(env, repo, { owner });
+  const deps = assistantDeps(env, repo, { owner: true });
   if (brainOrder(deps).length === 0) {
     await tgApi(token, 'sendMessage', {
       chat_id: chatId,
@@ -561,8 +681,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
     });
     return;
   }
-  // The owner's Telegram chat is one of the sessions nightly reflection learns from.
-  if (owner) await repo.markOwnerSession(sessionId).catch(() => {});
+  // His Telegram chat is one of the sessions nightly reflection learns from.
+  await repo.markOwnerSession(sessionId).catch(() => {});
 
   // 2) Voice Note or Text Message -> Full Agentic Turn (+ Haerin Voice Reply on voice notes!)
   const incomingVoice = msg.voice || msg.audio;
@@ -609,7 +729,9 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
   }
 
   await repo.addMessage(sessionId, 'user', userText);
-  const turn = await runAssistantTurn(deps, sessionId, userText);
+  const turn = await runAssistantTurn(deps, sessionId, userText, {
+    budgetMs: Math.max(10_000, TURN_BUDGET_MS - (Date.now() - startedAt)),
+  });
   await repo.addMessage(sessionId, 'assistant', turn.display_text, turn.emotion, turn.animation);
 
   const prefix = incomingVoice ? `Kamu: "${userText}"\n\n` : '';
@@ -618,11 +740,18 @@ export async function handleTelegramUpdate(update: TelegramUpdate, env: Env, ori
     fullText += `\n\nAudit Kritis (Risk ${turn.critique.risk_score}/100):\n• ${turn.critique.counter_proposals.join('\n• ')}`;
   }
 
-  await tgApi(token, 'sendMessage', {
-    chat_id: chatId,
-    text: fullText.slice(0, 4000),
-    reply_markup: turn.created_ticket_ids.length > 0 ? webAppReplyMarkup(origin) : undefined,
-  });
+  const parts = splitMessage(fullText);
+  for (const [i, text] of parts.entries()) {
+    const last = i === parts.length - 1;
+    await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      text,
+      reply_markup: last ? (gateReplyMarkup(turn) ?? (turn.created_ticket_ids.length > 0 ? webAppReplyMarkup(origin) : undefined)) : undefined,
+    });
+  }
+  for (const doc of turn.documents) {
+    await tgSendDocument(token, chatId, `${doc.run}-${doc.file}`, doc.content, `${doc.run} · ${doc.label} v${doc.version}`);
+  }
 
   if (replyWithVoice && turn.spoken_text && gemini) {
     try {

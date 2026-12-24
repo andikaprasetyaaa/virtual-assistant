@@ -20,6 +20,7 @@ interface __BaseEnv_Env {
 	NEO4J_PASSWORD?: string;
 	NEO4J_DATABASE?: string;
 	CHAT_PROVIDER?: string;
+	DEEP_MODEL?: string;
 	DEEPSEEK_MODEL?: string;
 	DEEPSEEK_API_KEY?: string;
 	DEEPSEEK_BASE_URL?: string;

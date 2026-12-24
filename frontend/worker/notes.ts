@@ -11,20 +11,25 @@
  */
 import { MEMORY_EMBED_MODEL, embedTexts } from './memory';
 import { Neo4jEdgeClient } from './neo4j';
-import type { KnowledgeRow, MemoryRow } from './repo';
+import type { KnowledgeRow, MemoryRow, SegmentRow } from './repo';
 
 export const NOTE_SOURCE = 'rin';
-/** memory: a D1 memory row · knowledge: a D1 knowledge doc · journal: a reflection summary (archive only). */
-export type NoteKind = 'memory' | 'knowledge' | 'journal';
+/**
+ * memory: a D1 memory row · knowledge: a D1 knowledge doc · adlc: an ADLC document · journal: what a
+ * night's reflection made of a conversation · talk: a summarised stretch of one.
+ */
+export type NoteKind = 'memory' | 'knowledge' | 'adlc' | 'journal' | 'talk';
 
 export interface NoteInput {
-  /** The D1 row id (memories.id or knowledge_docs.id); for a journal, session and time. */
+  /** The D1 row id (memories.id or knowledge_docs.id); for journal and talk, session and time; for adlc, run and phase. */
   id: string;
   kind: NoteKind;
   title: string;
   content: string;
   category?: string | null;
   createdAt?: string | null;
+  /** Size of the passages it is cut into; small ones for a text about many things. */
+  chunkChars?: number;
 }
 
 export interface NoteSaveResult {
@@ -66,6 +71,33 @@ export function noteKey(kind: NoteKind, id: string): string {
   return `${NOTE_SOURCE}:${kind}-${id}`;
 }
 
+const TALK_CHUNK_CHARS = 500;
+const talkId = (s: Pick<SegmentRow, 'session_id' | 'until_at'>) => `${s.session_id}@${s.until_at}`;
+
+export const talkKey = (s: Pick<SegmentRow, 'session_id' | 'until_at'>): string => noteKey('talk', talkId(s));
+
+/** The stretch a talk note is about; null for any other note. */
+export function talkOf(convKey: string): Pick<SegmentRow, 'session_id' | 'until_at'> | null {
+  const prefix = noteKey('talk', '');
+  const at = convKey.lastIndexOf('@');
+  return convKey.startsWith(prefix) && at > prefix.length ? { session_id: convKey.slice(prefix.length, at), until_at: convKey.slice(at + 1) } : null;
+}
+
+/** A summarised stretch of a conversation, so that it can be found by meaning. */
+export function talkNoteInput(s: SegmentRow, name: string, timezone: string, channel: string): NoteInput {
+  const day = (iso: string) => new Date(iso).toLocaleDateString('id-ID', { timeZone: timezone, day: 'numeric', month: 'short', year: 'numeric' });
+  const [from, until] = [day(s.from_at), day(s.until_at)];
+  return {
+    id: talkId(s),
+    kind: 'talk',
+    title: `Obrolan dengan ${name} ${from === until ? from : `${from} – ${until}`} (${channel})`,
+    // One stretch jumps between topics: a blank line per point lets splitNote cut between them.
+    content: s.summary.replace(/\n+(?=- )/g, '\n\n'),
+    createdAt: s.from_at,
+    chunkChars: TALK_CHUNK_CHARS,
+  };
+}
+
 /** Splits text into passages of at most `max` characters, on paragraph breaks where it can. */
 export function splitNote(text: string, max = NOTE_CHUNK_CHARS): string[] {
   const paragraphs = text
@@ -105,11 +137,12 @@ function embeddingInput(title: string, text: string): string {
   return `Judul: ${title}\n\n${text}`;
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${what} timed out`)), ms)),
-  ]);
+export function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
 export class NoteGraph {
@@ -142,7 +175,7 @@ export class NoteGraph {
   private async writeMany(notes: NoteInput[]): Promise<NoteSaveResult[]> {
     const prepared = notes.map((note) => {
       const title = note.title.trim().slice(0, 160) || 'Catatan Rin';
-      const texts = splitNote(note.content);
+      const texts = splitNote(note.content, note.chunkChars);
       if (texts.length === 0) throw new Error(`note ${note.kind}-${note.id} is empty`);
       const createdAt =
         note.createdAt && Number.isFinite(Date.parse(note.createdAt)) ? note.createdAt : new Date().toISOString();

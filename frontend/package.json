@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit && tsc -p worker/tsconfig.json --noEmit",
+    "test:worker": "node worker/tests/run.mjs",
     "cf:login": "wrangler login",
     "cf:deploy": "npm run build && wrangler deploy",
     "cf:dry-run": "npm run build && wrangler deploy --dry-run"

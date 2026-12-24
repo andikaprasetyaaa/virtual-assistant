@@ -8,9 +8,10 @@ interface BrainPanelProps {
   memories: MemoryItem[];
   docs: KnowledgeDoc[];
   onRefresh: () => void;
+  onLocked: () => void;
 }
 
-export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefresh }) => {
+export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefresh, onLocked }) => {
   const [subTab, setSubTab] = useState<'memory' | 'knowledge' | 'chats'>('memory');
   const [memContent, setMemContent] = useState('');
   const [memCategory, setMemCategory] = useState('preference');
@@ -101,7 +102,7 @@ export const BrainPanel: React.FC<BrainPanelProps> = ({ memories, docs, onRefres
       </a>
 
       {subTab === 'chats' ? (
-        <PastChatsPanel />
+        <PastChatsPanel onLocked={onLocked} />
       ) : subTab === 'memory' ? (
         <>
           <form onSubmit={handleAddMemory} className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.03] p-3">

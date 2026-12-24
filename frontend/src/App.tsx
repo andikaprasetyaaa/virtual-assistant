@@ -7,16 +7,18 @@ import type {
 } from './avatar/HaerinCustom3DEngine';
 import { AvatarStage } from './components/AvatarStage';
 import { CallControls } from './components/CallControls';
-import { CockpitDrawer } from './components/CockpitDrawer';
+import { CockpitDrawer, type CockpitTab } from './components/CockpitDrawer';
 import { IncomingCallOverlay, type IncomingAlarmData } from './components/IncomingCallOverlay';
 import { KnowledgeGraphView } from './components/KnowledgeGraphView';
 import { ProactiveToastStack } from './components/ProactiveToastStack';
 import { SettingsModal } from './components/SettingsModal';
+import { useWorkbench } from './hooks/useWorkbench';
 import { AlarmEngine } from './services/alarmEngine';
-import { apiClient } from './services/apiClient';
+import { apiClient, isLocked } from './services/apiClient';
 import { NaturalAudioEngine, VoiceInputController } from './services/audioEngine';
 import { CallSocketClient, type ServerCallEvent } from './services/callSocket';
 import { LiveVoiceCallClient } from './services/liveVoiceCall';
+import { plainText } from './services/markdown';
 import type {
   AvatarAnimation,
   AvatarEmotion,
@@ -33,6 +35,7 @@ import type {
   TicketAuditResponse,
   VoiceOption,
 } from './types/assistant';
+import type { HeadMode } from './types/workbench';
 
 const LIGHT_CYCLE: StudioLightMode[] = ['morning', 'golden', 'twilight', 'moonlit'];
 const EMOTION_CYCLE: AvatarEmotion[] = [
@@ -54,6 +57,13 @@ const RinStudioApp: React.FC = () => {
     window.localStorage.setItem('rin_session_id', fresh);
     return fresh;
   }, []);
+  const workbench = useWorkbench(sessionId);
+  const { absorb: absorbFrame, refresh: recheckAccess, requestHead } = workbench;
+  /** Whether this device may show what is his. The local Python backend has no lock and no heads: `error`. */
+  const accessKnown = workbench.status !== 'loading';
+  const unlocked = workbench.status === 'ready' || workbench.status === 'error';
+  const unlockedRef = useRef(unlocked);
+  unlockedRef.current = unlocked;
 
   const audioEngine = useMemo(() => new NaturalAudioEngine(), []);
   const alarmEngine = useMemo(() => new AlarmEngine(), []);
@@ -96,6 +106,7 @@ const RinStudioApp: React.FC = () => {
   const voiceEnabledRef = useRef(true);
   voiceEnabledRef.current = voiceEnabled;
   const [drawerOpen, setDrawerOpen] = useState(() => urlParams.get('drawer') === '1');
+  const [drawerTab, setDrawerTab] = useState<CockpitTab>('chat');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initialCam);
   const [activeStyleId, setActiveStyleId] = useState<HaerinStyleId>(initialStyle);
@@ -193,22 +204,11 @@ const RinStudioApp: React.FC = () => {
     };
   }, [alarmEngine, audioEngine]);
 
-  const refreshWorkspace = useCallback(async () => {
+  /** What anyone may see: health, skills and voices. */
+  const loadPublicInfo = useCallback(async () => {
     try {
-      const [h, t, r, m, k, s, v] = await Promise.all([
-        apiClient.getHealth(),
-        apiClient.listTickets(),
-        apiClient.listReminders(),
-        apiClient.listMemories(),
-        apiClient.listKnowledge(),
-        apiClient.listSkills(),
-        apiClient.listVoices(),
-      ]);
+      const [h, s, v] = await Promise.all([apiClient.getHealth(), apiClient.listSkills(), apiClient.listVoices()]);
       setHealth(h);
-      setTickets(t);
-      setReminders(r);
-      setMemories(m);
-      setDocs(k);
       setSkills(s.skills);
       setConnectors(s.connectors);
       setVoices(v.curated_voices);
@@ -219,6 +219,26 @@ const RinStudioApp: React.FC = () => {
       // Backend might still be booting
     }
   }, []);
+
+  /** His lists. A locked device has none and asks for none. */
+  const refreshWorkspace = useCallback(async () => {
+    if (!unlockedRef.current) return;
+    try {
+      const [t, r, m, k] = await Promise.all([
+        apiClient.listTickets(),
+        apiClient.listReminders(),
+        apiClient.listMemories(),
+        apiClient.listKnowledge(),
+      ]);
+      if (!unlockedRef.current) return; // Locked while this was loading.
+      setTickets(t);
+      setReminders(r);
+      setMemories(m);
+      setDocs(k);
+    } catch (err) {
+      if (isLocked(err)) void recheckAccess();
+    }
+  }, [recheckAccess]);
 
   useEffect(() => {
     const tg = (
@@ -264,24 +284,7 @@ const RinStudioApp: React.FC = () => {
       onAutoplayBlocked: setAutoplayBlocked,
       onError: (msg) => setSubtitle(msg),
     });
-    void refreshWorkspace();
-    void apiClient
-      .getChatHistory(sessionId)
-      .then((hist) => {
-        if (hist.length > 0) {
-          setMessages(
-            hist.map((m) => ({
-              id: m.id,
-              role: m.role,
-              content: m.content,
-              emotion: m.emotion as AvatarEmotion,
-              animation: m.animation as AvatarAnimation,
-              created_at: m.created_at,
-            })),
-          );
-        }
-      })
-      .catch(() => {});
+    void loadPublicInfo();
     return () => {
       if (resumeListenTimerRef.current !== null) {
         window.clearTimeout(resumeListenTimerRef.current);
@@ -290,7 +293,52 @@ const RinStudioApp: React.FC = () => {
       liveCall.stop();
       voiceInput.shutdown();
     };
-  }, [alarmEngine, audioEngine, liveCall, refreshWorkspace, scheduleResumeListening, sessionId, voiceInput]);
+  }, [alarmEngine, audioEngine, liveCall, loadPublicInfo, scheduleResumeListening, voiceInput]);
+
+  // Opening or locking this device changes what it may show, so everything on screen is replaced:
+  // locking leaves nothing of his behind, also not a reply or a call that was still on its way.
+  useEffect(() => {
+    if (!accessKnown) return;
+    if (unlocked) {
+      void refreshWorkspace();
+    } else {
+      chatSeqRef.current += 1;
+      setIsThinking(false);
+      if (liveCall.isActive) liveCall.stop();
+      audioEngine.stop();
+      alarmEngine.stopRinging();
+      setIncomingAlarm(null);
+      setMessages([]);
+      setTickets([]);
+      setReminders([]);
+      setMemories([]);
+      setDocs([]);
+      setAlerts([]);
+      setSubtitle('');
+    }
+    let current = true;
+    const askedAt = new Date().toISOString();
+    void apiClient
+      .getChatHistory(sessionId)
+      .then((hist) => {
+        if (!current) return;
+        const stored = hist.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          emotion: m.emotion as AvatarEmotion,
+          animation: m.animation as AvatarAnimation,
+          created_at: m.created_at,
+        }));
+        // Written while this was loading: not in the answer, unless the server had it already.
+        const isStored = (m: ChatMessage) => stored.slice(-2).some((s) => s.role === m.role && s.content === m.content);
+        setMessages((prev) => [...stored, ...prev.filter((m) => m.created_at >= askedAt && !isStored(m))]);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [accessKnown, alarmEngine, audioEngine, liveCall, refreshWorkspace, sessionId, unlocked]);
 
   const receiveAlarmEvent = useCallback(
     (
@@ -306,6 +354,7 @@ const RinStudioApp: React.FC = () => {
       },
       opts?: { forceOverlay?: boolean },
     ) => {
+      if (!unlockedRef.current) return; // Locked while this was loading.
       // Deduplicate per reminder occurrence (id + remind_at) so recurring routines ring cleanly every cycle!
       const dedupeKey = ev.reminder_id
         ? `${ev.reminder_id}@${ev.remind_at || ''}`
@@ -374,12 +423,14 @@ const RinStudioApp: React.FC = () => {
       for (const alarm of res.alarms) {
         receiveAlarmEvent(alarm);
       }
-    } catch {
-      // Offline or local backend without /api/v1/alarms/check
+    } catch (err) {
+      // Otherwise: offline, or a local backend without /api/v1/alarms/check
+      if (isLocked(err)) void recheckAccess();
     }
-  }, [receiveAlarmEvent]);
+  }, [receiveAlarmEvent, recheckAccess]);
 
   useEffect(() => {
+    if (!unlocked) return;
     void pollEdgeAlarms();
     const timer = window.setInterval(() => {
       void pollEdgeAlarms();
@@ -394,7 +445,7 @@ const RinStudioApp: React.FC = () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [pollEdgeAlarms]);
+  }, [pollEdgeAlarms, unlocked]);
 
   // Exact-second client timer for the soonest upcoming pending/snoozed reminder
   useEffect(() => {
@@ -417,8 +468,17 @@ const RinStudioApp: React.FC = () => {
   }, [reminders, pollEdgeAlarms]);
 
   // Handle Telegram "Angkat Call Rin" deep-link (?autocall=1&alarm_id=...)
+  const autocallDone = useRef(false);
   useEffect(() => {
-    if (urlParams.get('autocall') !== '1') return;
+    if (urlParams.get('autocall') !== '1' || !accessKnown || autocallDone.current) return;
+    if (!unlocked) {
+      // The first time in this browser (Telegram has its own): the alarm follows once it is open.
+      setSubtitle('Buka dulu dengan kunci akses ya, setelah itu alarmnya aku tampilkan.');
+      setDrawerTab('work');
+      setDrawerOpen(true);
+      return;
+    }
+    autocallDone.current = true;
     const alarmId = urlParams.get('alarm_id');
     if (alarmId) {
       void apiClient
@@ -443,7 +503,7 @@ const RinStudioApp: React.FC = () => {
     } else {
       void pollEdgeAlarms();
     }
-  }, [pollEdgeAlarms, receiveAlarmEvent, urlParams]);
+  }, [accessKnown, pollEdgeAlarms, receiveAlarmEvent, unlocked, urlParams]);
 
   const handleServerEvent = useCallback(
     (ev: ServerCallEvent) => {
@@ -472,13 +532,17 @@ const RinStudioApp: React.FC = () => {
         setIsThinking(false);
         setEmotion(ev.emotion);
         setAnimationSignal((s) => ({ anim: ev.animation, seq: s.seq + 1 }));
-        setSubtitle(ev.display_text);
+        setSubtitle(plainText(ev.display_text) || ev.spoken_text);
+        absorbFrame(ev);
         setMessages((prev) => [
           ...prev,
           {
             id: `a-${Date.now()}`,
             role: 'assistant',
             content: ev.display_text,
+            spoken: ev.spoken_text,
+            head: ev.head,
+            documents: ev.documents,
             emotion: ev.emotion,
             animation: ev.animation,
             critique: ev.critique,
@@ -522,13 +586,15 @@ const RinStudioApp: React.FC = () => {
         }
       }
     },
-    [audioEngine, receiveAlarmEvent, refreshWorkspace, scheduleResumeListening, selectedVoice, voiceEnabled],
+    [absorbFrame, audioEngine, receiveAlarmEvent, refreshWorkspace, scheduleResumeListening, selectedVoice, voiceEnabled],
   );
 
   const handleServerEventRef = useRef(handleServerEvent);
   handleServerEventRef.current = handleServerEvent;
 
+  // The server decides what a connection may do when it opens, so opening or locking needs a new one.
   useEffect(() => {
+    if (!accessKnown) return;
     const client = new CallSocketClient(
       sessionId,
       (ev) => handleServerEventRef.current(ev),
@@ -540,10 +606,10 @@ const RinStudioApp: React.FC = () => {
       client.disconnect();
       socketRef.current = null;
     };
-  }, [sessionId]);
+  }, [accessKnown, sessionId, unlocked]);
 
   const sendText = useCallback(
-    (text: string) => {
+    (text: string, head?: HeadMode) => {
       audioEngine.unlock();
       audioEngine.stop();
       setMessages((prev) => [
@@ -570,6 +636,7 @@ const RinStudioApp: React.FC = () => {
           message: text,
           voice_enabled: false,
           voice_override: selectedVoice,
+          head: head ?? requestHead,
         })
         .then((res) => {
           if (mySeq !== chatSeqRef.current) return; // Interrupted by newer turn or barge-in
@@ -589,16 +656,26 @@ const RinStudioApp: React.FC = () => {
             scheduled_reminder_ids: res.scheduled_reminder_ids ?? [],
             tool_trace: res.tool_trace ?? [],
             engine_used: res.engine_used,
+            head: res.head,
+            head_mode: res.head_mode,
+            project: res.project,
+            adlc: res.adlc,
+            documents: res.documents,
           });
         })
         .catch(() => {
           if (mySeq !== chatSeqRef.current) return;
           setIsThinking(false);
-          setSubtitle('Koneksi ke Rin sedang tersendat — coba kirim ulang ya.');
+          const problem = 'Koneksi ke Rin sedang tersendat — coba kirim ulang ya.';
+          setSubtitle(problem);
+          setMessages((prev) => [
+            ...prev,
+            { id: `e-${Date.now()}`, role: 'proactive', content: problem, created_at: new Date().toISOString() },
+          ]);
           if (voiceCallActiveRef.current) scheduleResumeListening(900);
         });
     },
-    [audioEngine, liveCall, scheduleResumeListening, selectedVoice, sessionId],
+    [audioEngine, liveCall, requestHead, scheduleResumeListening, selectedVoice, sessionId],
   );
 
   const handleTestVoice = useCallback(() => {
@@ -612,11 +689,12 @@ const RinStudioApp: React.FC = () => {
   }, [audioEngine, selectedVoice]);
 
   const handleReplayMessage = useCallback(
-    (text: string, msgEmotion?: AvatarEmotion) => {
+    (message: ChatMessage) => {
       audioEngine.unlock();
-      const em = msgEmotion || 'warm';
+      const em = message.emotion || 'warm';
       setEmotion(em);
-      void audioEngine.speakTextViaApi(text, em, selectedVoice);
+      // Code and tables are for reading: aloud, only the sentences around them make sense.
+      void audioEngine.speakTextViaApi(message.spoken || plainText(message.content) || message.content, em, selectedVoice);
     },
     [audioEngine, selectedVoice],
   );
@@ -923,6 +1001,7 @@ const RinStudioApp: React.FC = () => {
 
   const handleAuditResult = useCallback(
     (res: TicketAuditResponse) => {
+      if (!unlockedRef.current) return; // Locked while this was loading.
       audioEngine.unlock();
       const pushback = res.assessment.should_pushback;
       const em: AvatarEmotion = pushback ? 'skeptical' : 'happy';
@@ -1013,6 +1092,11 @@ const RinStudioApp: React.FC = () => {
           voiceEnabled={voiceEnabled}
           drawerOpen={drawerOpen}
           zenMode={zenMode}
+          workbench={workbench}
+          onNeedsUnlock={() => {
+            setDrawerTab('work');
+            setDrawerOpen(true);
+          }}
           onToggleMic={handleToggleMic}
           onInterrupt={handleInterrupt}
           onToggleVoice={() => {
@@ -1030,6 +1114,10 @@ const RinStudioApp: React.FC = () => {
       <CockpitDrawer
         open={drawerOpen && !zenMode}
         onClose={() => setDrawerOpen(false)}
+        tab={drawerTab}
+        onTabChange={setDrawerTab}
+        workbench={workbench}
+        isThinking={isThinking}
         messages={messages}
         tickets={tickets}
         reminders={reminders}
@@ -1046,7 +1134,10 @@ const RinStudioApp: React.FC = () => {
         onTriggerTestTelegram={handleTriggerTestTelegram}
         onQuickPrompt={sendText}
         onReplayMessage={handleReplayMessage}
-        onRefreshAll={() => void refreshWorkspace()}
+        onRefreshAll={() => {
+          void loadPublicInfo();
+          void refreshWorkspace();
+        }}
         onAuditResult={handleAuditResult}
       />
 

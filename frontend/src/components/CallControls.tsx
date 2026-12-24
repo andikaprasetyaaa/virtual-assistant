@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  ArrowUp,
   ChevronDown,
   MessageCircle,
   Mic,
@@ -11,6 +10,9 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import type { Workbench } from '../hooks/useWorkbench';
+import { ChatComposer } from './ChatComposer';
+import { HeadSwitch } from './HeadSwitch';
 
 interface CallControlsProps {
   isRecording: boolean;
@@ -19,6 +21,8 @@ interface CallControlsProps {
   voiceEnabled: boolean;
   drawerOpen: boolean;
   zenMode: boolean;
+  workbench: Workbench;
+  onNeedsUnlock: () => void;
   onToggleMic: () => void;
   onInterrupt: () => void;
   onToggleVoice: () => void;
@@ -34,6 +38,8 @@ export const CallControls: React.FC<CallControlsProps> = ({
   voiceEnabled,
   drawerOpen,
   zenMode,
+  workbench,
+  onNeedsUnlock,
   onToggleMic,
   onInterrupt,
   onToggleVoice,
@@ -41,16 +47,8 @@ export const CallControls: React.FC<CallControlsProps> = ({
   onOpenSettings,
   onSendText,
 }) => {
-  const [draft, setDraft] = useState('');
   const [barCollapsed, setBarCollapsed] = useState(false);
-
-  const submit = (ev: React.FormEvent) => {
-    ev.preventDefault();
-    const cleaned = draft.trim();
-    if (!cleaned) return;
-    onSendText(cleaned);
-    setDraft('');
-  };
+  const [multiline, setMultiline] = useState(false);
 
   return (
     <div
@@ -96,7 +94,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
       {/* Full Minimalist Frosted Glass Dock (Mobile & Desktop Responsive) */}
       {!barCollapsed && (
         <div
-          className={`pointer-events-auto flex w-full max-w-2xl items-center gap-1 sm:gap-1.5 rounded-full border border-white/12 bg-zinc-950/78 p-1 sm:p-1.5 shadow-2xl backdrop-blur-md transition-all duration-300 ${
+          className={`pointer-events-auto flex w-full max-w-2xl gap-1 sm:gap-1.5 ${multiline ? 'items-end rounded-3xl' : 'items-center rounded-full'} border border-white/12 bg-zinc-950/78 p-1 sm:p-1.5 shadow-2xl backdrop-blur-md transition-all duration-300 ${
             zenMode ? 'pointer-events-none' : ''
           }`}
         >
@@ -134,29 +132,9 @@ export const CallControls: React.FC<CallControlsProps> = ({
             </button>
           )}
 
-          {/* Clean Borderless Text Input */}
-          <form onSubmit={submit} className="flex flex-1 items-center gap-1 sm:gap-1.5 min-w-0">
-            <input
-              type="text"
-              size={1}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="Tanya Rin…"
-              className="h-9 sm:h-10 w-full min-w-0 rounded-full bg-transparent px-2 sm:px-3.5 text-[13px] sm:text-sm text-white placeholder-white/40 outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!draft.trim()}
-              className={`flex h-7 w-7 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer focus:outline-none ${
-                draft.trim()
-                  ? 'bg-white text-zinc-950 hover:bg-zinc-200'
-                  : 'bg-white/8 text-white/30 cursor-not-allowed'
-              }`}
-              title="Kirim"
-            >
-              <ArrowUp className="h-3.5 w-3.5 sm:h-4 sm:w-4" strokeWidth={2} />
-            </button>
-          </form>
+          <HeadSwitch workbench={workbench} onNeedsUnlock={onNeedsUnlock} />
+
+          <ChatComposer onSend={onSendText} onMultilineChange={setMultiline} />
 
           <div className="mx-0.5 hidden sm:block h-5 w-px bg-white/10 shrink-0" />
 

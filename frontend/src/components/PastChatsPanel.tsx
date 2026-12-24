@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { GraduationCap, KeyRound, Lock, MessagesSquare, Search, Unlock } from 'lucide-react';
+import { GraduationCap, Lock, MessagesSquare, Search } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 import type { PastChatHit, PastChatMemoryStatus, ReflectionRun } from '../types/graph';
 
@@ -14,15 +14,15 @@ const SOURCE_STYLE: Record<string, string> = {
   gemini: 'border-sky-400/40 text-sky-200',
   claude: 'border-orange-400/40 text-orange-200',
   rin: 'border-pink-400/40 text-pink-200',
+  project: 'border-violet-400/40 text-violet-200',
 };
 
 /**
- * Semantic search over Andika's past ChatGPT / Gemini chats (AuraDB). Private: it stays locked
- * until the owner key is entered; the Worker then keeps it in an HttpOnly cookie.
+ * Semantic search over Andika's past ChatGPT / Gemini chats (AuraDB), and the button that locks this
+ * device again. Only shown while it is unlocked.
  */
-export const PastChatsPanel: React.FC = () => {
+export const PastChatsPanel: React.FC<{ onLocked: () => void }> = ({ onLocked }) => {
   const [status, setStatus] = useState<PastChatMemoryStatus | null>(null);
-  const [key, setKey] = useState('');
   const [query, setQuery] = useState('');
   const [sourceAi, setSourceAi] = useState('');
   const [hits, setHits] = useState<PastChatHit[] | null>(null);
@@ -44,26 +44,13 @@ export const PastChatsPanel: React.FC = () => {
     void refresh();
   }, [refresh]);
 
-  const unlock = async (ev: React.FormEvent) => {
-    ev.preventDefault();
-    if (!key.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await apiClient.unlockPastChats(key.trim());
-      setKey('');
-      await refresh();
-    } catch {
-      setError('Kunci akses salah.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const lock = async () => {
-    await apiClient.lockPastChats().catch(() => undefined);
-    setHits(null);
-    await refresh();
+    try {
+      await apiClient.lockPastChats();
+    } catch {
+      return setError('Belum terkunci: server belum bisa dihubungi. Coba lagi.');
+    }
+    onLocked();
   };
 
   const learnNow = async () => {
@@ -97,7 +84,7 @@ export const PastChatsPanel: React.FC = () => {
   };
 
   const sources = Object.entries(status?.sources ?? {})
-    .filter(([s]) => s === 'chatgpt' || s === 'gemini' || s === 'claude' || s === 'rin')
+    .filter(([s]) => s === 'chatgpt' || s === 'gemini' || s === 'claude' || s === 'rin' || s === 'project')
     .map(([s, n]) => `${s} ${n}`)
     .join(' · ');
 
@@ -160,32 +147,6 @@ export const PastChatsPanel: React.FC = () => {
         </p>
       )}
 
-      {status?.configured && !status.unlocked && (
-        <form onSubmit={unlock} className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.03] p-3">
-          <p className="flex items-center gap-1.5 text-[11px] text-slate-300">
-            <KeyRound className="h-3.5 w-3.5" />
-            Isi chat pribadi: masukkan kunci akses pemilik sekali di perangkat ini.
-          </p>
-          <div className="flex gap-2">
-            <input
-              type="password"
-              autoComplete="current-password"
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-              placeholder="RIN_ACCESS_KEY"
-              className="flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white placeholder-slate-500 outline-none focus:border-violet-400"
-            />
-            <button
-              type="submit"
-              disabled={busy}
-              className="flex items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
-            >
-              <Unlock className="h-3.5 w-3.5" /> Buka
-            </button>
-          </div>
-        </form>
-      )}
-
       {status?.unlocked && (
         <form onSubmit={search} className="flex gap-2">
           <input
@@ -204,6 +165,7 @@ export const PastChatsPanel: React.FC = () => {
             <option value="chatgpt">ChatGPT</option>
             <option value="gemini">Gemini</option>
             <option value="rin">Catatan Rin</option>
+            <option value="project">Project</option>
           </select>
           <button
             type="submit"

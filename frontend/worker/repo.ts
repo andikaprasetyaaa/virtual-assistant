@@ -116,6 +116,85 @@ export interface ReflectionRunRow {
   error: string | null;
 }
 
+/** Which head, project and ADLC run a session is on (migration 0004). */
+export interface SessionStateRow {
+  session_id: string;
+  head_mode: string;
+  last_head: string | null;
+  last_head_at: string | null;
+  project: string | null;
+  project_at: string | null;
+  adlc_run: string | null;
+  asked_gate: string | null;
+  updated_at: string;
+}
+
+/** A stretch of older messages, summarised once. */
+export interface SegmentRow {
+  session_id: string;
+  until_at: string;
+  from_at: string;
+  message_count: number;
+  summary: string;
+  engine: string | null;
+  created_at: string;
+}
+
+/** Where another conversation of the owner stopped. */
+export interface OtherSession {
+  session_id: string;
+  last_seen: string;
+  summary: string | null;
+  /** Its last messages, oldest first. */
+  messages: MessageRow[];
+}
+
+export interface AdlcRunRow {
+  id: string;
+  code: string;
+  slug: string;
+  title: string;
+  project: string | null;
+  track: string;
+  phase: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdlcArtifactRow {
+  id: string;
+  run_id: string;
+  phase: string;
+  version: number;
+  content: string;
+  open_issues: number;
+  /** JSON list of what the second reader found (adlc.ts); null when there was no second reading. */
+  review: string | null;
+  created_at: string;
+}
+
+export interface AdlcGateRow {
+  id: string;
+  run_id: string;
+  gate: string;
+  decision: string;
+  quote: string;
+  session_id: string | null;
+  created_at: string;
+}
+
+/** Newest messages a keyword search looks at; keeps D1 reads bounded as the history grows. */
+const SEARCH_SCAN_ROWS = 4_000;
+
+/** `%word%` with wildcards escaped, inside D1's limit of 50 bytes per LIKE pattern. */
+function likePattern(word: string): string {
+  let text = word.slice(0, 40);
+  const pattern = () => `%${text.replace(/[%_\\]/g, '\\$&')}%`;
+  while (text.length > 1 && new TextEncoder().encode(pattern()).length > 48) text = text.slice(0, -1);
+  return pattern();
+}
+
 const STATUSES: readonly TicketStatus[] = ['backlog', 'todo', 'in_progress', 'blocked', 'done', 'cancelled'];
 
 function toSubtask(r: SubtaskRow): Subtask {
@@ -598,11 +677,53 @@ export class Repo {
     return results;
   }
 
+  /** Did a reminder go out after a time? */
+  async remindedSince(sinceIso: string): Promise<boolean> {
+    return (await this.db.prepare('SELECT 1 AS yes FROM reminders WHERE sent_at > ?1 LIMIT 1').bind(sinceIso).first()) !== null;
+  }
+
   async listActiveRecurringReminders(): Promise<ReminderRow[]> {
     const { results } = await this.db
       .prepare("SELECT * FROM reminders WHERE recurrence != 'once' AND active = 1 ORDER BY remind_at ASC LIMIT 50")
       .all<ReminderRow>();
     return results;
+  }
+
+  /** Alarms still to go off in this stretch of time. */
+  async remindersBetween(from: string, until: string, limit: number): Promise<ReminderRow[]> {
+    const { results } = await this.db
+      .prepare(
+        "SELECT * FROM reminders WHERE active = 1 AND status IN ('pending','snoozed') AND remind_at >= ?1 AND remind_at < ?2 ORDER BY remind_at ASC LIMIT ?3",
+      )
+      .bind(from, until, limit)
+      .all<ReminderRow>();
+    return results;
+  }
+
+  // ---------- Morning brief (brief.ts) ----------
+  /** The time it is set to; null when it is off. */
+  async getBrief(): Promise<string | null> {
+    return await this.db.prepare('SELECT at FROM daily_brief WHERE id = 1').first<string>('at');
+  }
+
+  async saveBrief(at: string, lastDay: string | null): Promise<void> {
+    await this.db
+      .prepare('INSERT INTO daily_brief (id, at, last_day) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET at = excluded.at, last_day = excluded.last_day')
+      .bind(at, lastDay)
+      .run();
+  }
+
+  async deleteBrief(): Promise<void> {
+    await this.db.prepare('DELETE FROM daily_brief').run();
+  }
+
+  /** Marks today's brief as sent when it is due and was not sent yet; false otherwise. */
+  async claimBrief(day: string, clock: string): Promise<boolean> {
+    const row = await this.db
+      .prepare('UPDATE daily_brief SET last_day = ?1 WHERE id = 1 AND at <= ?2 AND (last_day IS NULL OR last_day <> ?1) RETURNING at')
+      .bind(day, clock)
+      .first('at');
+    return row !== null;
   }
 
   async hasPendingNudge(ticketId: string): Promise<boolean> {
@@ -620,12 +741,21 @@ export class Repo {
   }
 
   // ---------- Memory & Knowledge ----------
-  async listMemories(query?: string): Promise<MemoryRow[]> {
+  /** What was remembered from one source since then, newest first. */
+  async memoriesFrom(source: string, since: string, limit: number): Promise<MemoryRow[]> {
+    const { results } = await this.db
+      .prepare('SELECT * FROM memories WHERE source = ?1 AND created_at >= ?2 ORDER BY created_at DESC LIMIT ?3')
+      .bind(source, since, limit)
+      .all<MemoryRow>();
+    return results;
+  }
+
+  async listMemories(query?: string, limit = 100): Promise<MemoryRow[]> {
     const stmt = query
       ? this.db
           .prepare('SELECT * FROM memories WHERE content LIKE ?1 ORDER BY importance DESC, created_at DESC LIMIT 50')
           .bind(`%${query}%`)
-      : this.db.prepare('SELECT * FROM memories ORDER BY importance DESC, created_at DESC LIMIT 100');
+      : this.db.prepare('SELECT * FROM memories ORDER BY importance DESC, created_at DESC LIMIT ?1').bind(limit);
     return (await stmt.all<MemoryRow>()).results;
   }
 
@@ -775,6 +905,220 @@ export class Repo {
       .bind(sessionId, limit)
       .all<MessageRow>();
     return results.reverse();
+  }
+
+  async countMessagesBetween(sessionId: string, afterIso: string, beforeIso: string): Promise<number> {
+    const row = await this.db
+      .prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?1 AND created_at > ?2 AND created_at < ?3')
+      .bind(sessionId, afterIso, beforeIso)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+
+  /**
+   * Messages that contain the most of `terms`, best first: in one session before a time, or in all
+   * of the owner's sessions. `hits` is the number of terms found.
+   */
+  async searchMessages(opts: {
+    terms: string[];
+    sessionId?: string;
+    before?: string;
+    limit: number;
+  }): Promise<Array<MessageRow & { hits: number }>> {
+    const terms = opts.terms.slice(0, 8);
+    if (terms.length === 0) return [];
+    const params: Array<string | number> = terms.map(likePattern);
+    const hits = terms.map((_, i) => `(content LIKE ?${i + 1} ESCAPE '\\')`).join(' + ');
+    const bind = (value: string | number) => `?${params.push(value)}`;
+    const where = opts.sessionId
+      ? `session_id = ${bind(opts.sessionId)}`
+      : 'session_id IN (SELECT session_id FROM owner_sessions)';
+    const before = opts.before ? ` AND created_at < ${bind(opts.before)}` : '';
+    const { results } = await this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT *, ${hits} AS hits FROM (
+             SELECT * FROM messages WHERE ${where}${before} ORDER BY created_at DESC LIMIT ${SEARCH_SCAN_ROWS}
+           )
+         ) WHERE hits > 0 ORDER BY hits DESC, created_at DESC LIMIT ${bind(opts.limit)}`,
+      )
+      .bind(...params)
+      .all<MessageRow & { hits: number }>();
+    return results;
+  }
+
+  // ---------- Heads and the thread of a conversation (migration 0004) ----------
+  async getSessionState(sessionId: string): Promise<SessionStateRow | null> {
+    return this.db.prepare('SELECT * FROM session_state WHERE session_id = ?1').bind(sessionId).first<SessionStateRow>();
+  }
+
+  /** Something else was said in this conversation: a plain "oke" no longer answers the gate question. */
+  async forgetAskedGate(sessionId: string): Promise<void> {
+    await this.db.prepare('UPDATE session_state SET asked_gate = NULL WHERE session_id = ?1').bind(sessionId).run();
+  }
+
+  /** Changes only the given fields; creates the row on first use. */
+  async saveSessionState(
+    sessionId: string,
+    patch: Partial<Pick<SessionStateRow, 'head_mode' | 'last_head' | 'last_head_at' | 'project' | 'project_at' | 'adlc_run' | 'asked_gate'>>,
+  ): Promise<void> {
+    const columns = (['head_mode', 'last_head', 'last_head_at', 'project', 'project_at', 'adlc_run', 'asked_gate'] as const).filter((c) => patch[c] !== undefined);
+    const values = columns.map((c) => patch[c] ?? null);
+    const names = ['session_id', 'updated_at', ...columns];
+    await this.db
+      .prepare(
+        `INSERT INTO session_state (${names.join(', ')}) VALUES (${names.map((_, i) => `?${i + 1}`).join(', ')})
+         ON CONFLICT(session_id) DO UPDATE SET ${names.slice(1).map((c) => `${c} = excluded.${c}`).join(', ')}`,
+      )
+      .bind(sessionId, nowIso(), ...values)
+      .run();
+  }
+
+  /** Summarised stretches of a session, oldest first. */
+  async listSegments(sessionId: string): Promise<SegmentRow[]> {
+    const { results } = await this.db
+      .prepare('SELECT * FROM (SELECT * FROM session_segments WHERE session_id = ?1 ORDER BY until_at DESC LIMIT 200) ORDER BY until_at ASC')
+      .bind(sessionId)
+      .all<SegmentRow>();
+    return results;
+  }
+
+  async addSegment(row: Omit<SegmentRow, 'created_at'>): Promise<void> {
+    await this.db
+      .prepare(
+        'INSERT OR IGNORE INTO session_segments (session_id, until_at, from_at, message_count, summary, engine, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)',
+      )
+      .bind(row.session_id, row.until_at, row.from_at, row.message_count, row.summary, row.engine, nowIso())
+      .run();
+  }
+
+  /** Stretches the archive has no copy of yet, oldest first. */
+  async segmentsToArchive(limit: number): Promise<SegmentRow[]> {
+    return (await this.db.prepare('SELECT * FROM session_segments WHERE archived = 0 ORDER BY until_at ASC LIMIT ?1').bind(limit).all<SegmentRow>()).results;
+  }
+
+  async markSegmentsArchived(rows: Array<Pick<SegmentRow, 'session_id' | 'until_at'>>): Promise<void> {
+    if (rows.length === 0) return;
+    await this.db
+      .prepare(`UPDATE session_segments SET archived = 1 WHERE session_id || '@' || until_at IN (${rows.map((_, i) => `?${i + 1}`).join(', ')})`)
+      .bind(...rows.map((r) => `${r.session_id}@${r.until_at}`))
+      .run();
+  }
+
+  /** The messages a stretch was summarised from, oldest first. */
+  async messagesOfStretch(stretch: Pick<SegmentRow, 'session_id' | 'until_at'>, limit: number): Promise<MessageRow[]> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT m.* FROM session_segments g JOIN messages m
+           ON m.session_id = g.session_id AND m.created_at >= g.from_at AND m.created_at <= g.until_at
+         WHERE g.session_id = ?1 AND g.until_at = ?2 ORDER BY m.created_at ASC LIMIT ?3`,
+      )
+      .bind(stretch.session_id, stretch.until_at, limit)
+      .all<MessageRow>();
+    return results;
+  }
+
+  /** The owner's most recent sessions with how many messages come after their last stretch. */
+  async openStretches(limit: number): Promise<Array<{ session_id: string; covered_until: string; open_messages: number }>> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT s.session_id, s.covered_until,
+                (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.session_id AND m.created_at > s.covered_until) AS open_messages
+         FROM (
+           SELECT o.session_id AS session_id, o.last_seen AS last_seen,
+                  COALESCE((SELECT MAX(until_at) FROM session_segments g WHERE g.session_id = o.session_id), '') AS covered_until
+           FROM owner_sessions o ORDER BY o.last_seen DESC LIMIT ?1
+         ) s ORDER BY s.last_seen DESC`,
+      )
+      .bind(limit)
+      .all<{ session_id: string; covered_until: string; open_messages: number }>();
+    return results;
+  }
+
+  /** The owner's other conversations since a time, newest first, each with how it ended. */
+  async otherOwnerSessions(sessionId: string, sinceIso: string, limit: number): Promise<OtherSession[]> {
+    const { results: sessions } = await this.db
+      .prepare(
+        `SELECT o.session_id, o.last_seen,
+                (SELECT summary FROM session_segments g WHERE g.session_id = o.session_id ORDER BY until_at DESC LIMIT 1) AS summary
+         FROM owner_sessions o WHERE o.session_id <> ?1 AND o.last_seen > ?2 ORDER BY o.last_seen DESC LIMIT ?3`,
+      )
+      .bind(sessionId, sinceIso, limit)
+      .all<{ session_id: string; last_seen: string; summary: string | null }>();
+    if (sessions.length === 0) return [];
+    const tails = await this.db.batch<MessageRow>(
+      sessions.map((s) =>
+        this.db.prepare('SELECT * FROM messages WHERE session_id = ?1 ORDER BY created_at DESC LIMIT 4').bind(s.session_id),
+      ),
+    );
+    return sessions.map((s, i) => ({ ...s, messages: [...(tails[i].results ?? [])].reverse() }));
+  }
+
+  // ---------- ADLC runs (migration 0004) ----------
+  async createAdlcRun(input: { title: string; slug: string; project: string | null; track: string }): Promise<AdlcRunRow> {
+    const id = newId();
+    const ts = nowIso();
+    // The code is numbered inside the INSERT, so two runs started at once cannot share one.
+    const row = await this.db
+      .prepare(
+        `INSERT INTO adlc_runs (id, code, slug, title, project, track, phase, status, created_at, updated_at)
+         SELECT ?1, 'ADLC-' || printf('%03d', COALESCE(MAX(CAST(substr(code, 6) AS INTEGER)), 0) + 1), ?2, ?3, ?4, ?5, 'brief', 'active', ?6, ?6
+         FROM adlc_runs RETURNING *`,
+      )
+      .bind(id, input.slug, input.title, input.project, input.track, ts)
+      .first<AdlcRunRow>();
+    return row!;
+  }
+
+  async getAdlcRun(ref: string): Promise<AdlcRunRow | null> {
+    return this.db.prepare('SELECT * FROM adlc_runs WHERE id = ?1 OR code = upper(?1) LIMIT 1').bind(ref).first<AdlcRunRow>();
+  }
+
+  /** Runs, last worked on first. */
+  async listAdlcRuns(limit: number): Promise<AdlcRunRow[]> {
+    return (await this.db.prepare('SELECT * FROM adlc_runs ORDER BY updated_at DESC LIMIT ?1').bind(limit).all<AdlcRunRow>()).results;
+  }
+
+  async updateAdlcRun(id: string, patch: { phase?: string; status?: string }): Promise<void> {
+    await this.db
+      .prepare('UPDATE adlc_runs SET phase = COALESCE(?2, phase), status = COALESCE(?3, status), updated_at = ?4 WHERE id = ?1')
+      .bind(id, patch.phase ?? null, patch.status ?? null, nowIso())
+      .run();
+  }
+
+  async addAdlcArtifact(input: { runId: string; phase: string; version: number; content: string; openIssues: number }): Promise<AdlcArtifactRow> {
+    const row = await this.db
+      .prepare(
+        'INSERT INTO adlc_artifacts (id, run_id, phase, version, content, open_issues, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING *',
+      )
+      .bind(newId(), input.runId, input.phase, input.version, input.content, input.openIssues, nowIso())
+      .first<AdlcArtifactRow>();
+    return row!;
+  }
+
+  async setArtifactReview(id: string, review: string): Promise<void> {
+    await this.db.prepare('UPDATE adlc_artifacts SET review = ?2 WHERE id = ?1').bind(id, review).run();
+  }
+
+  async addAdlcGate(input: { runId: string; gate: string; decision: string; quote: string; sessionId: string | null }): Promise<void> {
+    await this.db
+      .prepare('INSERT INTO adlc_gates (id, run_id, gate, decision, quote, session_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+      .bind(newId(), input.runId, input.gate, input.decision, input.quote, input.sessionId, nowIso())
+      .run();
+  }
+
+  /** The current version of each document of a run, and all its gate decisions, oldest first. */
+  async adlcHistory(runId: string): Promise<[AdlcArtifactRow[], AdlcGateRow[]]> {
+    const [docs, gates] = await this.db.batch<AdlcArtifactRow | AdlcGateRow>([
+      this.db
+        .prepare(
+          `SELECT * FROM adlc_artifacts a WHERE run_id = ?1
+             AND version = (SELECT MAX(version) FROM adlc_artifacts b WHERE b.run_id = a.run_id AND b.phase = a.phase)`,
+        )
+        .bind(runId),
+      this.db.prepare('SELECT * FROM adlc_gates WHERE run_id = ?1 ORDER BY created_at ASC, rowid ASC').bind(runId),
+    ]);
+    return [docs.results as AdlcArtifactRow[], gates.results as AdlcGateRow[]];
   }
 
   // ---------- Reflection (Rin learning from her own conversations) ----------

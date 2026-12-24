@@ -24,24 +24,9 @@ export const MIN_MEMORY_SCORE = 0.8;
 
 export type MemorySearch = (query: string, limit?: number, sourceAi?: string | null) => Promise<MemoryChunkHit[]>;
 
-/** Whether this request may use past chats: `on`, `locked` (not the owner) or `not_set_up` (no key). */
-export type MemoryAccess = 'on' | 'locked' | 'not_set_up';
-
-export function memoryAccess(env: Env, isOwner: boolean): MemoryAccess {
-  if (!memoryConfigured(env)) return 'not_set_up';
-  return isOwner ? 'on' : 'locked';
-}
-
-/** What the model is told when it cannot reach past chats, so it says so instead of guessing. */
-export function memoryOffNote(access: MemoryAccess): string {
-  if (access === 'not_set_up') {
-    return 'PAST AI CHATS are switched off: the owner key (RIN_ACCESS_KEY) is not set up on the server yet. If Andika asks about his past chats or knowledge archive, tell him that plainly and that it needs `wrangler secret put RIN_ACCESS_KEY`; do not pretend to remember them.';
-  }
-  if (access === 'locked') {
-    return 'PAST AI CHATS are locked on this device. If Andika asks about his past chats or knowledge archive, tell him to unlock them once in Cockpit → Brain → Chat AI with his key; do not pretend to remember them.';
-  }
-  return '';
-}
+/** What the model is told without the archive, so it says so instead of guessing. */
+export const PAST_CHATS_OFF =
+  'PAST AI CHATS are switched off: the archive (Neo4j AuraDB and Workers AI) is not set up on the server. If Andika asks about his past chats or knowledge archive, tell him that plainly; do not pretend to remember them.';
 
 /** Embeds a search query. bge-m3 needs no query instruction prefix. */
 export async function embedQuery(env: Env, text: string): Promise<number[] | null> {
@@ -117,9 +102,20 @@ export async function isValidOwnerKey(env: Env, key: string | null | undefined):
   return sameSecret(given, expected);
 }
 
+/**
+ * Does this request come from Rin's own page, or from no page at all? A browser also adds the cookie for
+ * other pages on the same site, such as another Worker of the same account.
+ */
+function fromOwnPage(request: Request): boolean {
+  const origin = request.headers.get('Origin');
+  if (origin !== null) return origin === new URL(request.url).origin;
+  // A plain GET names no origin; the browser then says here where it comes from.
+  return ['same-origin', 'none', null].includes(request.headers.get('Sec-Fetch-Site'));
+}
+
 /** True when the request carries the owner key (cookie from /api/v1/access/unlock, or X-Rin-Key). */
 export async function isOwnerRequest(request: Request, env: Env): Promise<boolean> {
-  const key = request.headers.get('X-Rin-Key') || readCookie(request, OWNER_COOKIE);
+  const key = request.headers.get('X-Rin-Key') || (fromOwnPage(request) ? readCookie(request, OWNER_COOKIE) : null);
   return isValidOwnerKey(env, key);
 }
 
@@ -131,6 +127,9 @@ export function clearOwnerCookie(secure: boolean): string {
   return `${OWNER_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`;
 }
 
+/** A note about a conversation with Rin (notes.ts: talk, journal), not something he saved. */
+export const isTalkKey = (convKey: string): boolean => /^rin:(talk|journal)-/.test(convKey);
+
 /** Context block for the chat model: the passages, labelled with source, date and title. */
 export function formatMemoryForModel(hits: MemoryChunkHit[], maxChars = 700): string {
   return hits
@@ -138,7 +137,13 @@ export function formatMemoryForModel(hits: MemoryChunkHit[], maxChars = 700): st
       const date = h.started_at ? h.started_at.slice(0, 10) : 'tanpa tanggal';
       const text = h.text.replace(/\s+/g, ' ').trim();
       const body = text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
-      const source = h.source_ai === 'rin' ? 'catatan yang Andika simpan ke Rin' : h.source_ai;
+      const source = isTalkKey(h.conv_key)
+        ? 'ringkasan obrolan Andika denganmu'
+        : h.source_ai === 'rin'
+          ? 'catatan yang Andika simpan ke Rin'
+          : h.source_ai === 'project'
+            ? 'dokumen project Andika'
+            : h.source_ai;
       return `- [${source} · ${date} · "${h.title}" · relevance ${h.score.toFixed(2)}] ${body}`;
     })
     .join('\n');

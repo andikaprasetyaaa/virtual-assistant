@@ -22,6 +22,38 @@ import type {
   ReflectionRun,
   PastChatSearchResponse,
 } from '../types/graph';
+import type {
+  AdlcGate,
+  AdlcOutcome,
+  AdlcRunDetail,
+  AdlcRunSummary,
+  HeadMode,
+  HeadsState,
+  ProjectInfo,
+  TurnFrame,
+} from '../types/workbench';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly detail: string,
+  ) {
+    super(`API ${status}: ${detail}`);
+  }
+
+  /** The server's own explanation, when it gave one. */
+  get reason(): string | null {
+    try {
+      const { error } = JSON.parse(this.detail) as { error?: unknown };
+      return typeof error === 'string' ? error : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/** The server wants the owner key: this device is locked. */
+export const isLocked = (err: unknown): boolean => err instanceof ApiError && err.status === 401;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiUrl(path), {
@@ -30,9 +62,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => res.statusText);
-    throw new Error(`API ${res.status}: ${detail}`);
+    throw new ApiError(res.status, detail);
   }
   return (await res.json()) as T;
+}
+
+/** Board actions answer 409 with the reason when the run is not in the right state. */
+async function adlcAction(path: string, payload: Record<string, unknown>): Promise<AdlcOutcome> {
+  const res = await fetch(apiUrl(path), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok && res.status !== 409) {
+    throw new ApiError(res.status, await res.text().catch(() => res.statusText));
+  }
+  return (await res.json()) as AdlcOutcome;
 }
 
 export const apiClient = {
@@ -43,8 +88,9 @@ export const apiClient = {
     message: string;
     voice_enabled: boolean;
     voice_override?: string | null;
+    head?: HeadMode;
   }) =>
-    request<{
+    request<TurnFrame & {
       session_id: string;
       display_text: string;
       spoken_text: string;
@@ -309,6 +355,9 @@ export const apiClient = {
     return request<GraphSubgraphResponse>(q ? `/api/v1/graph/subgraph?${q}` : '/api/v1/graph/subgraph');
   },
 
+  /** His projects, their technologies and documents, in the same form as the graph of his chats. */
+  getProjectGraph: () => request<GraphSubgraphResponse>('/api/v1/projects/graph'),
+
   searchGraph: (q: string, sourceAi?: string | null) => {
     const qs = new URLSearchParams({ q });
     if (sourceAi) qs.set('source_ai', sourceAi);
@@ -334,4 +383,28 @@ export const apiClient = {
     if (sourceAi) qs.set('source_ai', sourceAi);
     return request<PastChatSearchResponse>(`/api/v1/memory/search?${qs.toString()}`);
   },
+
+  // ---------- Heads, projects and ADLC (owner only: 401 until this device is unlocked) ----------
+
+  getHeads: (sessionId: string) => request<HeadsState>(`/api/v1/heads?session_id=${encodeURIComponent(sessionId)}`),
+
+  setHeads: (sessionId: string, patch: { mode?: HeadMode; project?: string | null }) =>
+    request<HeadsState>('/api/v1/heads', { method: 'PUT', body: JSON.stringify({ session_id: sessionId, ...patch }) }),
+
+  listProjects: () => request<{ projects: ProjectInfo[] }>('/api/v1/projects').then((r) => r.projects),
+
+  listAdlcRuns: () => request<{ runs: AdlcRunSummary[] }>('/api/v1/adlc').then((r) => r.runs),
+
+  getAdlcRun: (code: string) => request<AdlcRunDetail>(`/api/v1/adlc/${encodeURIComponent(code)}`),
+
+  /** `version`: the document he has in front of him; the server refuses when a newer one exists. */
+  approveGate: (code: string, gate: AdlcGate, version: number, sessionId: string) =>
+    adlcAction(`/api/v1/adlc/${encodeURIComponent(code)}/gate`, { gate, version, session_id: sessionId }),
+
+  reopenPhase: (code: string, phase: string, note: string, sessionId: string) =>
+    adlcAction(`/api/v1/adlc/${encodeURIComponent(code)}/reopen`, { phase, note, session_id: sessionId }),
+
+  cancelAdlcRun: (code: string) => adlcAction(`/api/v1/adlc/${encodeURIComponent(code)}/cancel`, {}),
+
+  adlcExportUrl: (code: string) => apiUrl(`/api/v1/adlc/${encodeURIComponent(code)}/export`),
 };
